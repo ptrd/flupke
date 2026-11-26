@@ -110,6 +110,72 @@ class WebTransportExtensionTest {
         assertThat(httpStatus.get()).isEqualTo(200);
     }
 
+    // region invalid paths
+    @Test
+    void whenPathIsNullExtendedConnectReturns404() {
+        // Given
+        var registrations = List.of(
+                new WebTransportHandlerRegistration("/service", session -> {}, List.of()),
+                new WebTransportHandlerRegistration(Pattern.compile("/service/.*"), session -> {}, List.of()));
+        WebTransportExtension webTransportExtension = new WebTransportExtension(mock(Http3ServerConnection.class), registrations, executor, 3, 3);
+
+        // When
+        AtomicInteger httpStatus = new AtomicInteger();
+        assertThatCode(() ->
+                webTransportExtension.handleExtendedConnect(mock(HttpHeaders.class), "webtransport", "localhost", null, (s, h) -> httpStatus.set(s), mockHttpStream())
+        ).doesNotThrowAnyException();
+
+        // Then
+        assertThat(httpStatus.get()).isEqualTo(404);
+    }
+
+    @Test
+    void whenPathIsOpaqueUriAndOnlyStaticHandlersAreRegisteredExtendedConnectReturns404() {
+        // Given
+        var registrations = List.of(new WebTransportHandlerRegistration("/service", session -> {}, List.of()));
+        WebTransportExtension webTransportExtension = new WebTransportExtension(mock(Http3ServerConnection.class), registrations, executor, 3, 3);
+
+        // When
+        AtomicInteger httpStatus = new AtomicInteger();
+        assertThatCode(() ->
+                webTransportExtension.handleExtendedConnect(mock(HttpHeaders.class), "webtransport", "localhost", "urn:foo", (s, h) -> httpStatus.set(s), mockHttpStream())
+        ).doesNotThrowAnyException();
+
+        // Then
+        assertThat(httpStatus.get()).isEqualTo(404);
+    }
+
+    @Test
+    void whenPathIsOpaqueUriAndRegexHandlerIsRegisteredExtendedConnectReturns404() {
+        // Given
+        var registrations = List.of(new WebTransportHandlerRegistration(Pattern.compile(".*"), session -> {}, List.of()));
+        WebTransportExtension webTransportExtension = new WebTransportExtension(mock(Http3ServerConnection.class), registrations, executor, 3, 3);
+
+        // When
+        AtomicInteger httpStatus = new AtomicInteger();
+        assertThatCode(() ->
+                webTransportExtension.handleExtendedConnect(mock(HttpHeaders.class), "webtransport", "localhost", "urn:foo", (s, h) -> httpStatus.set(s), mockHttpStream())
+        ).doesNotThrowAnyException();
+
+        // Then
+        assertThat(httpStatus.get()).isEqualTo(404);
+    }
+
+    @Test
+    void whenPathIsInvalidUriExtendedConnectReturns404() {
+        // Given
+        var registrations = List.of(new WebTransportHandlerRegistration(Pattern.compile(".*"), session -> {}, List.of()));
+        WebTransportExtension webTransportExtension = new WebTransportExtension(mock(Http3ServerConnection.class), registrations, executor, 3, 3);
+
+        // When
+        AtomicInteger httpStatus = new AtomicInteger();
+        webTransportExtension.handleExtendedConnect(mock(HttpHeaders.class), "webtransport", "localhost", "/serv ice", (s, h) -> httpStatus.set(s), mockHttpStream());
+
+        // Then
+        assertThat(httpStatus.get()).isEqualTo(404);
+    }
+    // endregion
+
     // region protocol negotiation
     @Test
     void whenProtocolMatchesExtendedConnectReturns200() {

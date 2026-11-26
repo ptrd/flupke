@@ -34,6 +34,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpHeaders;
 import java.util.List;
 import java.util.Map;
@@ -92,7 +94,18 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
 
     @Override
     public void acceptPeerInitiatedStream(QuicStream quicStream) {
-        executor.execute(() -> handleIncomingStream(quicStream));
+        executor.execute(() -> {
+            try {
+                handleIncomingStream(quicStream);
+            }
+            catch (Exception e) {
+                try {
+                    quicStream.abortReading(H3_INTERNAL_ERROR);
+                }
+                catch (Exception e2) {
+                }
+            }
+        });
     }
 
     @Override
@@ -141,13 +154,19 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
-    private void handleExtendedConnectMethod(QuicStream quicStream, HeadersFrame headersFrame) {
+    private void handleExtendedConnectMethod(QuicStream quicStream, HeadersFrame headersFrame) throws StreamError {
         String extensionType = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_PROTOCOL);
         Http3ServerExtension http3ServerExtension = getHttp3ServerExtension(extensionType);
 
         if (http3ServerExtension != null) {
             String authority = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_AUTHORITY);
             String path = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_PATH);
+            // https://www.rfc-editor.org/rfc/rfc8441#section-4
+            // "On requests that contain the :protocol pseudo-header field, the :scheme and :path pseudo-header fields of
+            //  the target URI MUST also be included."
+            if (path == null || !isValidPathFor(path, "CONNECT")) {
+                throw new StreamError(H3_MESSAGE_ERROR);
+            }
 
             AtomicInteger returnedStatusCode = new AtomicInteger();
             BiConsumer<Integer, Map<String, List<String>>> statusCallback = (statusCode, headers) -> {
@@ -221,7 +240,7 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
         String path = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_PATH);
         if (method == null ||
                 (!method.equals("CONNECT") &&
-                        (scheme == null || path == null || !hasValidAuthorityHeader(headersFrame))) ||
+                        (scheme == null || path == null || !hasValidAuthorityHeader(headersFrame) || !isValidPathFor(path, method))) ||
                 (method.equals("CONNECT") &&
                         headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_AUTHORITY) == null)) {
             // https://www.rfc-editor.org/rfc/rfc9114.html#name-request-pseudo-header-field
@@ -252,6 +271,40 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
         }
         else {
             return true;
+        }
+    }
+
+    /**
+     * Checks whether the given value is a valid value for the :path pseudo-header.
+     * https://www.rfc-editor.org/rfc/rfc9114.html#name-request-pseudo-header-field
+     * ":path: Contains the path and query parts of the target URI (the "path-absolute" production and optionally a ?
+     * character followed by the "query" production; see Sections 3.3 and 3.4 of [URI]."
+     * "OPTIONS requests that do not include a path component for these URI schemes MUST include a value of * (ASCII 0x2a)"
+     *
+     * @param path   the value of the :path pseudo-header
+     * @param method the request method
+     * @return true if the path is valid for the given method
+     */
+    static boolean isValidPathFor(String path, String method) {
+        if (path.equals("*")) {
+            return method.equals("OPTIONS");
+        }
+        try {
+            // The URI parser rejects illegal characters and malformed escape sequences.
+            URI uri = new URI(path);
+            String rawPath = uri.getRawPath();
+            String rawPathAndQuery = uri.getRawQuery() != null ? rawPath + "?" + uri.getRawQuery() : rawPath;
+            // https://www.rfc-editor.org/rfc/rfc3986#section-3.3
+            // path-absolute = "/" [ segment-nz *( "/" segment ) ]
+            return rawPath != null && rawPath.startsWith("/")
+                    // When the value consists of exactly the path and query, it contains no scheme, authority or
+                    // fragment (also rejects values like "///x", that java.net.URI parses as an empty authority).
+                    && rawPathAndQuery.equals(path)
+                    // java.net.URI allows non-ASCII characters, RFC 3986 does not.
+                    && uri.toASCIIString().equals(path);
+        }
+        catch (URISyntaxException e) {
+            return false;
         }
     }
 
@@ -287,7 +340,7 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
-    void handleHttpRequest(HeadersFrame headersFrame, QuicStream quicStream, Encoder qpackEncoder) throws ConnectionError {
+    void handleHttpRequest(HeadersFrame headersFrame, QuicStream quicStream, Encoder qpackEncoder) throws StreamError, ConnectionError {
         String method = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_METHOD);
         String path = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_PATH);
         String auth = headersFrame.getPseudoHeader(HeadersFrame.PSEUDO_HEADER_AUTHORITY);

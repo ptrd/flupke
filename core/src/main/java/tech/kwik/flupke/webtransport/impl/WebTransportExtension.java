@@ -104,7 +104,13 @@ public class WebTransportExtension implements Http3ServerExtension {
 
     private Optional<WebTransportHandlerRegistration> findHandler(String pathAndQuery) {
         try {
+            if (pathAndQuery == null || pathAndQuery.isEmpty()) {
+                return Optional.empty();
+            }
             String path = new URI(pathAndQuery).getPath();
+            if (path == null || path.isEmpty()) {
+                return Optional.empty();
+            }
             // Static registrations are tried first.
             if (handlers.containsKey(path)) {
                 return Optional.of(handlers.get(path));

@@ -231,6 +231,58 @@ public class Http3ServerConnectionImplTest {
     }
 
     @Test
+    void validPathValuesShouldBeAccepted() {
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/index.html", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/a/b/c/", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/a//b", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/search?q=flupke&lang=en", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/?a=/b?c", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/hello%20world", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/user@host:8080/~me;v=1,2!$'()*+", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/*", "GET")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("*", "OPTIONS")).isTrue();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/index.html", "OPTIONS")).isTrue();
+    }
+
+    @Test
+    void invalidPathValuesShouldBeRejected() {
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("index.html", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("urn:foo", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("https://example.com/", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("//example.com/index.html", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("///index.html", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("?q=flupke", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/hello world", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/index.html#section", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/%2", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/%zz", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/a\u0000b", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("/caf\u00e9", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("*", "GET")).isFalse();
+        assertThat(Http3ServerConnectionImpl.isValidPathFor("*", "POST")).isFalse();
+    }
+
+    @Test
+    void whenPathIsInvalidResetStreamShouldBeCalled() throws Exception {
+        // Given
+        HttpRequestHandler handler = mock(HttpRequestHandler.class);
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "GET", ":scheme", "https", ":authority", "example.com", ":path", "index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(fakeHeadersFrameData()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        verify(requestResponseStream).resetStream(anyLong());
+        verify(handler, never()).handleRequest(any(), any());
+    }
+
+    @Test
     void whenPseudoHeaderAuthorityIsMissingResetStreamShouldBeCalled() throws Exception {
         // Given
         HttpRequestHandler handler = mock(HttpRequestHandler.class);
@@ -606,6 +658,53 @@ public class Http3ServerConnectionImplTest {
     }
 
     @Test
+    void extendedConnectWithoutPathShouldResetStream() throws Exception {
+        // Given
+        HttpRequestHandler handler = mock(HttpRequestHandler.class);
+        Http3ServerExtension extensionHandler = mock(Http3ServerExtension.class);
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "CONNECT",
+                        ":protocol", "webtransport",
+                        ":scheme", "https",
+                        ":authority", "example.com"))
+                .withHandler(handler)
+                .withExtensionHandler("webtransport", http3ServerConnection -> extensionHandler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(fakeHeadersFrameData()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        verify(requestResponseStream).resetStream(anyLong());
+        verify(extensionHandler, never()).handleExtendedConnect(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void extendedConnectWithOpaqueUriAsPathShouldResetStream() throws Exception {
+        // Given
+        HttpRequestHandler handler = mock(HttpRequestHandler.class);
+        Http3ServerExtension extensionHandler = mock(Http3ServerExtension.class);
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "CONNECT",
+                        ":protocol", "webtransport",
+                        ":scheme", "https",
+                        ":authority", "example.com",
+                        ":path", "urn:foo"))
+                .withHandler(handler)
+                .withExtensionHandler("webtransport", http3ServerConnection -> extensionHandler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(fakeHeadersFrameData()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        verify(requestResponseStream).resetStream(anyLong());
+        verify(extensionHandler, never()).handleExtendedConnect(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void extendedConnectShouldNotCloseRequestStream() throws Exception {
         // Given
         Http3ServerExtension extensionHandler = mock(Http3ServerExtension.class);
@@ -649,7 +748,7 @@ public class Http3ServerConnectionImplTest {
 
         CapturingEncoder encoder = new CapturingEncoder();
         Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
-                .withHeaders(Map.of(":method", "CONNECT", ":protocol", "websockets", ":authority", "example.com"))
+                .withHeaders(Map.of(":method", "CONNECT", ":protocol", "websockets", ":authority", "example.com", ":path", "/"))
                 .withHandler(handler)
                 .withEncoder(encoder)
                 .withExtensionHandler("websockets", http3ServerConnection -> extensionHandler)
@@ -714,7 +813,7 @@ public class Http3ServerConnectionImplTest {
 
         CapturingEncoder encoder = new CapturingEncoder();
         Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
-                .withHeaders(Map.of(":method", "CONNECT", ":protocol", "websockets", ":authority", "example.com"))
+                .withHeaders(Map.of(":method", "CONNECT", ":protocol", "websockets", ":authority", "example.com", ":path", "/"))
                 .withHandler(requestHandler)
                 .withEncoder(encoder)
                 .withExtensionHandler("websockets", http3ServerConnection -> extensionHandler)
