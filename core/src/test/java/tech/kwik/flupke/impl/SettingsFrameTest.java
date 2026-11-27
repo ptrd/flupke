@@ -1,7 +1,7 @@
 /*
- * Copyright © 2023, 2024, 2025 Peter Doornbosch
+ * Copyright © 2023, 2024, 2025, 2026 Peter Doornbosch
  *
- * This file is part of Flupke, a HTTP3 client Java library
+ * This file is part of Flupke, a HTTP3 Java client and server library.
  *
  * Flupke is free software: you can redistribute it and/or modify it under
  * the terms of the GNU Lesser General Public License as published by the
@@ -18,9 +18,9 @@
  */
 package tech.kwik.flupke.impl;
 
+import org.junit.jupiter.api.Test;
 import tech.kwik.core.generic.InvalidIntegerEncodingException;
 import tech.kwik.core.generic.VariableLengthInteger;
-import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;

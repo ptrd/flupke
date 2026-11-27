@@ -1,7 +1,7 @@
 /*
  * Copyright © 2026 Peter Doornbosch
  *
- * This file is part of Flupke, a HTTP3 client Java library
+ * This file is part of Flupke, a HTTP3 Java client and server library.
  *
  * Flupke is free software: you can redistribute it and/or modify it under
  * the terms of the GNU Lesser General Public License as published by the
