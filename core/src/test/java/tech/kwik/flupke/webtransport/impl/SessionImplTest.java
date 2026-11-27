@@ -41,6 +41,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -345,6 +346,34 @@ class SessionImplTest {
         ArgumentCaptor<Long> errorCodeCaptor = ArgumentCaptor.forClass(Long.class);
         verify(sessionTerminatedEventListener).accept(errorCodeCaptor.capture(), anyString());
         assertThat(errorCodeCaptor.getValue()).isEqualTo(0L);
+    }
+
+    @Test
+    void floodOfEmptyUnknownCapsulesOnConnectStreamShouldTerminateSession() throws Exception {
+        // Given
+        int numberOfCapsules = 1_000_000;
+        byte[] data = new byte[numberOfCapsules * 2];
+        for (int i = 0; i < numberOfCapsules; i++) {
+            data[2 * i] = 0x22;      // unknown capsule type (no parser registered)
+            data[2 * i + 1] = 0x00;  // capsule length: 0
+        }
+        // After the flood, the stream stays open (reads block), so the session can only terminate because the flood is detected.
+        InputStream inputStream = new SequenceInputStream(new ByteArrayInputStream(data), createOpenInputStream());
+        Http3Client client = builder
+                .withExtendedConnectStream(inputStream)
+                .buildClient();
+
+        // When
+        Session session = createSessionWith(client);
+        // Processing connect stream happens async, so give other thread a chance to process
+        long deadline = System.currentTimeMillis() + 1000;
+        do {
+            Thread.sleep(10);
+        }
+        while (session.isOpen() && System.currentTimeMillis() < deadline);
+
+        // Then
+        assertThat(session.isOpen()).isFalse();
     }
 
     @Test

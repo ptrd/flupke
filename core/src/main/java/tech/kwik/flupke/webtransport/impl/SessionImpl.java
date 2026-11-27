@@ -40,6 +40,8 @@ import static tech.kwik.flupke.webtransport.Constants.*;
 
 public class SessionImpl implements Session {
 
+    public static final int MAX_NUMBER_RECEIVED_CAPSULES = 1024;
+
     private enum State {
         CREATED,
         OPEN,
@@ -106,6 +108,7 @@ public class SessionImpl implements Session {
 
     private void receiveAndProcessCapsules(CapsuleProtocolStream connectStream) {
         try {
+            int nrOfCapsulesReceived = 0;
             boolean closed = false;
             while (! closed) {
                 Capsule receivedCapsule = connectStream.receive();
@@ -113,6 +116,9 @@ public class SessionImpl implements Session {
                     CloseWebtransportSessionCapsule webtransportClose = (CloseWebtransportSessionCapsule) receivedCapsule;
                     closedByPeer(webtransportClose.getApplicationErrorCode(), webtransportClose.getApplicationErrorMessage());
                     closed = true;
+                }
+                if (nrOfCapsulesReceived++ > MAX_NUMBER_RECEIVED_CAPSULES) {
+                    shutdown(0, "Excessive number of capsules received on CONNECT stream");
                 }
             }
         }
