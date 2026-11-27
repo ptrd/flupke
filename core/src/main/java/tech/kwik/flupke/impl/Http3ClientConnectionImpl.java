@@ -60,7 +60,7 @@ import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_ENABLE_CONNECT_PROTOC
 public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Http3ClientConnection {
 
     public static final int MAX_DATA_FRAME_READ_CHUNK_SIZE = 8192;
-    public static long MAX_RECEIVED_HEADER_SIZE = Long.MAX_VALUE;
+    public static int DEFAULT_MAX_RECEIVED_HEADER_SIZE = 384 * 1024;  // Same as java.net.http.HttpClient uses
     public static long MAX_RECEIVED_DATA_SIZE = Long.MAX_VALUE;
 
     private InputStream serverPushStream;
@@ -68,7 +68,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     private boolean initialized;
     private Consumer<HttpStream> bidirectionalStreamHandler;
     private ExecutorService executorService;
-    private long maxReceivedHeaderSize = MAX_RECEIVED_HEADER_SIZE;
+    private int maxReceivedHeaderSize = DEFAULT_MAX_RECEIVED_HEADER_SIZE;
     private long maxReceivedDataSize = MAX_RECEIVED_DATA_SIZE;
 
     public Http3ClientConnectionImpl(String host, int port, Duration connectTimeout, Http3ConnectionSettings connectionSettings,
@@ -80,6 +80,14 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     public Http3ClientConnectionImpl(QuicConnection quicConnection, boolean datagramEnabled, ExecutorService executorService) {
         super(quicConnection, datagramEnabled);
         this.executorService = Objects.requireNonNull(executorService);
+
+        if (System.getProperty("jdk.http.maxHeaderSize") != null) {
+            try {
+                int propertyValue = Integer.decode(System.getProperty("jdk.http.maxHeaderSize"));
+                maxReceivedHeaderSize = propertyValue > 0 ? propertyValue : Integer.MAX_VALUE;
+            }
+            catch (NumberFormatException e) {}
+        }
 
         quicConnection.setPeerInitiatedStreamCallback(stream -> doAsync(() -> handleIncomingStream(stream)));
     }

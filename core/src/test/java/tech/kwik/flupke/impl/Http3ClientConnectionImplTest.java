@@ -19,6 +19,8 @@
 package tech.kwik.flupke.impl;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -648,6 +650,26 @@ public class Http3ClientConnectionImplTest {
         http3Connection.sendAsync(dummyRequest(), HttpResponse.BodyHandlers.ofString(), result);
         assertThat(result.get().statusCode()).isEqualTo(414);
     }
+
+    @Test
+    void whenReceivedHeaderIsLargerThanMaxHeaderSizePropertyErrorResponseIsReturned() throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxHeaderSizeProperty("250");
+        mockQuicConnectionWithStreams(http3Connection, responseWithHeadersFrameOfSize(251));
+
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+        assertThat(httpResponse.statusCode()).isEqualTo(414);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "0", "-1" })
+    void whenMaxHeaderSizePropertyIsZeroOrNegativeThereIsNoLimit(String propertyValue) throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxHeaderSizeProperty(propertyValue);
+        // Larger than default max header size
+        mockQuicConnectionWithStreams(http3Connection, responseWithHeadersFrameOfSize(400 * 1024));
+
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+        assertThat(httpResponse.statusCode()).isEqualTo(200);
+    }
     //endregion
 
     //region test private/protected methods
@@ -1272,6 +1294,32 @@ public class Http3ClientConnectionImplTest {
         ArgumentCaptor<Long> errorCodeCaptor = ArgumentCaptor.forClass(Long.class);
         verify(quicStream, atLeastOnce()).resetStream(errorCodeCaptor.capture());
         assertThat(errorCodeCaptor.getValue()).isEqualTo(errorCode);
+    }
+
+    private Http3ClientConnectionImpl createConnectionWithMaxHeaderSizeProperty(String value) throws IOException {
+        String original = System.getProperty("jdk.http.maxHeaderSize");
+        try {
+            System.setProperty("jdk.http.maxHeaderSize", value);
+            return new Http3ClientConnectionImpl("localhost", 4433);
+        }
+        finally {
+            if (original != null) {
+                System.setProperty("jdk.http.maxHeaderSize", original);
+            }
+            else {
+                System.clearProperty("jdk.http.maxHeaderSize");
+            }
+        }
+    }
+
+    private byte[] responseWithHeadersFrameOfSize(int headersPayloadLength) {
+        // Headers frame content is irrelevant, as the mock decoder will produce the headers
+        ByteBuffer buffer = ByteBuffer.allocate(1 + 4 + headersPayloadLength + 3);
+        buffer.put((byte) 0x01);  // type Headers Frame
+        buffer.putInt(0x80000000 | headersPayloadLength);  // payload length as 4-byte variable length integer
+        buffer.position(buffer.position() + headersPayloadLength);
+        buffer.put(new byte[] { 0x00, 0x01, 0x23 });  // Data frame, length 1, '#'
+        return buffer.array();
     }
 
     private class NoOpEncoder implements Encoder {
