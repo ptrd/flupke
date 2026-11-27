@@ -611,7 +611,7 @@ public class Http3ClientConnectionImplTest {
     }
 
     @Test
-    void whenReceivedHeaderIsLargerThanMaxSendReturnsErrorResponse() throws Exception {
+    void whenReceivedHeaderIsLargerThanMaxSendThrowsProtocolException() throws Exception {
         Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
         FieldSetter.setField(http3Connection, Http3ClientConnectionImpl.class, "maxReceivedHeaderSize", 250);
 
@@ -626,12 +626,12 @@ public class Http3ClientConnectionImplTest {
         };
         mockQuicConnectionWithStreams(http3Connection, responseBytes);
 
-        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
-        assertThat(httpResponse.statusCode()).isEqualTo(414);
+        assertThatThrownBy(() -> http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(ProtocolException.class);
     }
 
     @Test
-    void whenReceivedHeaderIsLargerThanMaxSendAsyncReturnsErrorResponse() throws Exception {
+    void whenReceivedHeaderIsLargerThanMaxSendAsyncCompletesWithProtocolException() throws Exception {
         Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
         FieldSetter.setField(http3Connection, Http3ClientConnectionImpl.class, "maxReceivedHeaderSize", 250);
 
@@ -648,16 +648,18 @@ public class Http3ClientConnectionImplTest {
 
         CompletableFuture<HttpResponse<String>> result = new CompletableFuture<>();
         http3Connection.sendAsync(dummyRequest(), HttpResponse.BodyHandlers.ofString(), result);
-        assertThat(result.get().statusCode()).isEqualTo(414);
+        assertThatThrownBy(() -> result.get())
+                .isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(ProtocolException.class);
     }
 
     @Test
-    void whenReceivedHeaderIsLargerThanMaxHeaderSizePropertyErrorResponseIsReturned() throws Exception {
+    void whenReceivedHeaderIsLargerThanMaxHeaderSizePropertyProtocolExceptionIsThrown() throws Exception {
         Http3ClientConnectionImpl http3Connection = createConnectionWithMaxHeaderSizeProperty("250");
         mockQuicConnectionWithStreams(http3Connection, responseWithHeadersFrameOfSize(251));
 
-        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
-        assertThat(httpResponse.statusCode()).isEqualTo(414);
+        assertThatThrownBy(() -> http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(ProtocolException.class);
     }
 
     @ParameterizedTest

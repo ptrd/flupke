@@ -310,7 +310,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         });
     }
 
-    private HeadersFrame readHeadersFrame(InputStream responseStream, ResponseFramesSequenceChecker frameSequenceChecker) throws IOException, HttpError, ConnectionError {
+    private HeadersFrame readHeadersFrame(InputStream responseStream, ResponseFramesSequenceChecker frameSequenceChecker) throws IOException, ConnectionError {
         try {
             // PushbackInputStream only buffers the unread bytes, so it's safe to use it as a temporary wrapper for the
             // input stream (as long as all unread bytes are re-read before returning from this method).
@@ -338,19 +338,19 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
-    private HeadersFrame readHeadersFrame(PushbackInputStream inputStream, long maxHeadersFrameSize) throws IOException, HttpError {
+    private HeadersFrame readHeadersFrame(PushbackInputStream inputStream, long maxHeadersFrameSize) throws IOException {
         long frameType = VariableLengthInteger.parseLong(inputStream);
         assert frameType == FRAME_TYPE_HEADERS;
         int payloadLength = VariableLengthInteger.parse(inputStream);
 
         if (payloadLength > maxHeadersFrameSize) {
-            throw new HttpError("max header size exceeded", 414);
+            throw new ProtocolException("max header size exceeded");
         }
         try {
             return new HeadersFrame().parsePayload(readExact(inputStream, payloadLength), qpackDecoder, maxHeadersFrameSize);
         }
         catch (MaxHeaderSizeExceededException tooLarge) {
-            throw new HttpError("max header size exceeded", 414);
+            throw new ProtocolException("max header size exceeded");
         }
     }
 
@@ -796,11 +796,6 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 }
                 catch (ConnectionError e) {
                     throw new UncheckedConnectionError(e);
-                }
-                catch (HttpError e) {
-                    // Cannot happen, because readHeadersFrame only throws HttpError when the headers exceeds max size, but client does not impose a max size
-                    bodyReadException = new IOException(e);
-                    bodySubscriber.onError(bodyReadException);
                 }
             }
             else {
