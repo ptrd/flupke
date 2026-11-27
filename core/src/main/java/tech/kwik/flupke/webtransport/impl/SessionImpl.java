@@ -26,12 +26,7 @@ import tech.kwik.flupke.impl.VariableLengthIntegerUtil;
 import tech.kwik.flupke.webtransport.Session;
 import tech.kwik.flupke.webtransport.WebTransportStream;
 
-import java.io.FilterInputStream;
-import java.io.FilterOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.UncheckedIOException;
+import java.io.*;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
@@ -127,6 +122,9 @@ public class SessionImpl implements Session {
             //  semantically equivalent to terminating it with a CLOSE_WEBTRANSPORT_SESSION capsule that has an error
             //  code of 0 and an empty error string."
             closedByPeer(0, "");
+        }
+        catch (Exception e) {
+            shutdown(0, e.toString());
         }
     }
 
@@ -286,6 +284,10 @@ public class SessionImpl implements Session {
     }
 
     void closedByPeer(long applicationErrorCode, String applicationErrorMessage) {
+        shutdown(applicationErrorCode, applicationErrorMessage);
+    }
+
+    private void shutdown(long applicationErrorCode, String applicationErrorMessage) {
         if (! changeState(State.CLOSING, state -> true, state -> state == State.CLOSING || state == State.CLOSED)) {
             return;
         }
