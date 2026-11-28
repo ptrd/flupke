@@ -19,10 +19,14 @@
 package tech.kwik.flupke.server.impl;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tech.kwik.flupke.impl.DataFramesReader;
+import tech.kwik.flupke.impl.MaxDataSizeExceededException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
@@ -167,4 +171,56 @@ class DataFramesReaderTest {
                 .isInstanceOf(IOException.class);
     }
 
+    @Test
+    void readingExactlyLimitShouldNotThrow() throws Exception {
+        DataFramesReader reader = new DataFramesReader(new ByteArrayInputStream(dataFrameOfSize(100)), 100);
+
+        assertThat(reader.readAllBytes().length).isEqualTo(100);
+    }
+
+    @Test
+    void readingExactlyLimitOneByOneShouldNotThrow() throws Exception {
+        DataFramesReader reader = new DataFramesReader(new ByteArrayInputStream(dataFrameOfSize(10)), 10);
+        for (int i = 0; i < 10; i++) {
+            assertThat(reader.read()).isEqualTo((int) 'a');
+        }
+
+        assertThat(reader.read()).isEqualTo(-1);
+    }
+
+    @Test
+    void readingOneByteMoreThanLimitOneByOneShouldThrow() throws Exception {
+        DataFramesReader reader = new DataFramesReader(new ByteArrayInputStream(dataFrameOfSize(11)), 10);
+        for (int i = 0; i < 10; i++) {
+            assertThat(reader.read()).isEqualTo((int) 'a');
+        }
+
+        assertThatThrownBy(() -> reader.read())
+                .isInstanceOf(MaxDataSizeExceededException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { 0, -1, Long.MIN_VALUE })
+    void zeroOrNegativeLimitMeansNoLimit(long maxDataSize) throws Exception {
+        DataFramesReader reader = new DataFramesReader(new ByteArrayInputStream(dataFrameOfSize(100_000)), maxDataSize);
+
+        assertThat(reader.readAllBytes().length).isEqualTo(100_000);
+    }
+
+    @Test
+    void limitOfLongMaxValueMeansNoLimit() throws Exception {
+        DataFramesReader reader = new DataFramesReader(new ByteArrayInputStream(dataFrameOfSize(100_000)), Long.MAX_VALUE);
+
+        assertThat(reader.readAllBytes().length).isEqualTo(100_000);
+    }
+
+    private byte[] dataFrameOfSize(int payloadLength) {
+        ByteBuffer buffer = ByteBuffer.allocate(1 + 4 + payloadLength);
+        buffer.put((byte) FRAME_TYPE_DATA);
+        buffer.putInt(0x80000000 | payloadLength);  // payload length as 4-byte variable length integer
+        while (buffer.hasRemaining()) {
+            buffer.put((byte) 'a');
+        }
+        return buffer.array();
+    }
 }

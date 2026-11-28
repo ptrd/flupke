@@ -41,7 +41,7 @@ public class DataFramesReader extends InputStream {
     private LongConsumer gotDataFrameCallback = (x) -> {};
 
     public DataFramesReader(InputStream inputStream, long maxDataSize) {
-        this.maxDataSize = maxDataSize;
+        this.maxDataSize = maxDataSize > 0 ? maxDataSize : Long.MAX_VALUE;
         if (inputStream instanceof PushbackInputStream) {
             this.dataFramesStream = (PushbackInputStream) inputStream;
         }
@@ -136,7 +136,7 @@ public class DataFramesReader extends InputStream {
     }
 
     private void checkMaxData() throws IOException {
-        if (maxDataSize > 0 && totalDataRead >= maxDataSize) {
+        if (totalDataRead >= maxDataSize) {
             throw new MaxDataSizeExceededException();
         }
     }
