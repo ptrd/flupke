@@ -53,7 +53,7 @@ public class DataFrameWriter extends OutputStream {
     public void write(byte[] b, int off, int len) throws IOException {
         ByteBuffer data = ByteBuffer.wrap(b);
         data.position(off);
-        data.limit(len);
+        data.limit(off + len);
         outputStream.write(new DataFrame(data).toBytes());
         bytesWritten += len;
     }
