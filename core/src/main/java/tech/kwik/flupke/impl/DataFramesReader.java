@@ -119,10 +119,10 @@ public class DataFramesReader extends InputStream {
 
     @Override
     public int read() throws IOException {
-        checkMaxData();
         if (!checkForMoreData()) {
             return -1;
         }
+        checkMaxData();
         int data = dataFramesStream.read();
         if (data == -1) {
             // https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1
@@ -148,10 +148,10 @@ public class DataFramesReader extends InputStream {
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
-        checkMaxData();
         if (!checkForMoreData()) {
             return -1;
         }
+        checkMaxData();
         assert remainingDataFrameContent > 0;
 
         int read;

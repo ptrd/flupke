@@ -683,12 +683,12 @@ public class Http3ClientConnectionImplTest {
     }
 
     @Test
-    void whenReceivedBodyIsSmallerThanMaxBodySizePropertyResponseIsReceived() throws Exception {
+    void whenReceivedBodyIsEqualToMaxBodySizePropertyResponseIsReceived() throws Exception {
         Http3ClientConnectionImpl http3Connection = createConnectionWithMaxBodySizeProperty("100");
-        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(99));
+        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(100));
 
         HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
-        assertThat(httpResponse.body()).hasSize(99);
+        assertThat(httpResponse.body()).hasSize(100);
     }
 
     @ParameterizedTest
