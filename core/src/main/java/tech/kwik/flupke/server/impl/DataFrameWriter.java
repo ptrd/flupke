@@ -39,22 +39,22 @@ public class DataFrameWriter extends OutputStream {
 
     @Override
     public void write(int b) throws IOException {
-        outputStream.write(new DataFrame(new byte[] { (byte) b }).toBytes());
+        DataFrame dataFrame = new DataFrame(new byte[]{(byte) b});
+        dataFrame.writeTo(outputStream);
         bytesWritten += 1;
     }
 
     @Override
     public void write(byte[] b) throws IOException {
-        outputStream.write(new DataFrame(b).toBytes());
+        DataFrame dataFrame = new DataFrame(b);
+        dataFrame.writeTo(outputStream);
         bytesWritten += b.length;
     }
 
     @Override
     public void write(byte[] b, int off, int len) throws IOException {
-        ByteBuffer data = ByteBuffer.wrap(b);
-        data.position(off);
-        data.limit(off + len);
-        outputStream.write(new DataFrame(data).toBytes());
+        DataFrame dataFrame = new DataFrame(ByteBuffer.wrap(b, off, len));
+        dataFrame.writeTo(outputStream);
         bytesWritten += len;
     }
 
