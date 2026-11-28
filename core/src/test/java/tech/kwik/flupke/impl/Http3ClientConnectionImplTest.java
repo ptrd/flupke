@@ -672,6 +672,43 @@ public class Http3ClientConnectionImplTest {
         HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
         assertThat(httpResponse.statusCode()).isEqualTo(200);
     }
+
+    @Test
+    void whenReceivedBodyIsLargerThanMaxBodySizePropertyIOExceptionIsThrown() throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxBodySizeProperty("100");
+        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(101));
+
+        assertThatThrownBy(() -> http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void whenReceivedBodyIsSmallerThanMaxBodySizePropertyResponseIsReceived() throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxBodySizeProperty("100");
+        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(99));
+
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+        assertThat(httpResponse.body()).hasSize(99);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "0", "-1" })
+    void whenMaxBodySizePropertyIsZeroOrNegativeThereIsNoLimit(String propertyValue) throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxBodySizeProperty(propertyValue);
+        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(100_000));
+
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+        assertThat(httpResponse.body()).hasSize(100_000);
+    }
+
+    @Test
+    void whenMaxBodySizePropertyIsInvalidThereIsNoLimit() throws Exception {
+        Http3ClientConnectionImpl http3Connection = createConnectionWithMaxBodySizeProperty("not-a-number");
+        mockQuicConnectionWithStreams(http3Connection, responseWithDataFrameOfSize(100_000));
+
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+        assertThat(httpResponse.body()).hasSize(100_000);
+    }
     //endregion
 
     //region test private/protected methods
@@ -1312,6 +1349,35 @@ public class Http3ClientConnectionImplTest {
                 System.clearProperty("jdk.http.maxHeaderSize");
             }
         }
+    }
+
+    private Http3ClientConnectionImpl createConnectionWithMaxBodySizeProperty(String value) throws IOException {
+        String property = "tech.kwik.flupke.client.maxResponseSize";
+        String original = System.getProperty(property);
+        try {
+            System.setProperty(property, value);
+            return new Http3ClientConnectionImpl("localhost", 4433);
+        }
+        finally {
+            if (original != null) {
+                System.setProperty(property, original);
+            }
+            else {
+                System.clearProperty(property);
+            }
+        }
+    }
+
+    private byte[] responseWithDataFrameOfSize(int dataPayloadLength) {
+        // Headers frame content is irrelevant, as the mock decoder will produce the headers
+        ByteBuffer buffer = ByteBuffer.allocate(3 + 1 + 4 + dataPayloadLength);
+        buffer.put(new byte[] { 0x01, 0x01, 0x00 });  // Headers frame, length 1
+        buffer.put((byte) 0x00);  // type Data Frame
+        buffer.putInt(0x80000000 | dataPayloadLength);  // payload length as 4-byte variable length integer
+        while (buffer.hasRemaining()) {
+            buffer.put((byte) 'a');
+        }
+        return buffer.array();
     }
 
     private byte[] responseWithHeadersFrameOfSize(int headersPayloadLength) {

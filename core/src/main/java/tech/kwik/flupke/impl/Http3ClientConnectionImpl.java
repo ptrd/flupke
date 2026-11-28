@@ -89,6 +89,15 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             catch (NumberFormatException e) {}
         }
 
+        // Consumers that are on Java 25 or later, better use BodyHandlers.limiting()
+        if (System.getProperty("tech.kwik.flupke.client.maxResponseSize") != null) {
+            try {
+                long propertyValue = Long.decode(System.getProperty("tech.kwik.flupke.client.maxResponseSize"));
+                maxReceivedDataSize = propertyValue > 0 ? propertyValue : Long.MAX_VALUE;
+            }
+            catch (NumberFormatException e) {}
+        }
+
         quicConnection.setPeerInitiatedStreamCallback(stream -> doAsync(() -> handleIncomingStream(stream)));
     }
 
@@ -713,7 +722,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             this.frameSequenceChecker = frameSequenceChecker;
             this.bodySubscriber = bodySubscriber;
             this.responseInfo = responseInfo;
-            dataFramesReader = new DataFramesReader(httpStream.getInputStream(), Long.MAX_VALUE, this::handleNonDataFrame,
+            dataFramesReader = new DataFramesReader(httpStream.getInputStream(), maxReceivedDataSize, this::handleNonDataFrame,
                     this::gotDataFrame);
             executor = Executors.newSingleThreadExecutor();  // Intentionally using a single thread executor to have thread confinement for reading body data
         }
