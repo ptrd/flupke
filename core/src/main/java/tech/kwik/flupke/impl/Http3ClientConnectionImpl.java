@@ -55,6 +55,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_ENABLE_CONNECT_PROTOCOL;
+import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_MAX_FIELD_SECTION_SIZE;
 
 
 public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Http3ClientConnection {
@@ -87,6 +88,9 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 maxReceivedHeaderSize = propertyValue > 0 ? propertyValue : Integer.MAX_VALUE;
             }
             catch (NumberFormatException e) {}
+        }
+        if (maxReceivedHeaderSize != Integer.MAX_VALUE) {
+            addSettingsParameter(SETTINGS_MAX_FIELD_SECTION_SIZE, maxReceivedHeaderSize);
         }
 
         // Consumers that are on Java 25 or later, better use BodyHandlers.limiting()

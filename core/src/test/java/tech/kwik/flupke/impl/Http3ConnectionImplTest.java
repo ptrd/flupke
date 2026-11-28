@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tech.kwik.core.QuicConnection;
 import tech.kwik.core.QuicStream;
+import tech.kwik.core.generic.VariableLengthInteger;
 import tech.kwik.flupke.HttpStream;
 import tech.kwik.flupke.test.Http3ClientConnectionBuilder;
 import tech.kwik.flupke.test.Http3ConnectionBuilder;
@@ -261,7 +262,7 @@ public class Http3ConnectionImplTest {
         connection.startControlStream();
 
         // Then
-        assertThat(controlStreamOutput.toByteArray()).isEqualTo(new byte[] { 0x00, 0x04, 0x06, 0x01, 0x0, 0x07, 0x0, 0x22, 0x33 });
+        assertThat(parseSettingsFrame(controlStreamOutput.toByteArray()).getParameter(0x22)).isEqualTo(0x33L);
     }
 
     @Test
@@ -279,7 +280,18 @@ public class Http3ConnectionImplTest {
         connection.startControlStream();
 
         // Then
-        assertThat(controlStreamOutput.toByteArray()).isEqualTo(new byte[] { 0x00, 0x04, 0x04, 0x01, 0x0, 0x07, 0x0 });
+        SettingsFrame settingsFrame = parseSettingsFrame(controlStreamOutput.toByteArray());
+        assertThat(settingsFrame.getParameter(SettingsFrame.QPACK_MAX_TABLE_CAPACITY)).isEqualTo(0L);
+        assertThat(settingsFrame.getParameter(SettingsFrame.QPACK_BLOCKED_STREAMS)).isEqualTo(0L);
+    }
+
+    private SettingsFrame parseSettingsFrame(byte[] controlStreamOutput) throws Exception {
+        ByteBuffer buffer = ByteBuffer.wrap(controlStreamOutput);
+        assertThat(VariableLengthInteger.parseLong(buffer)).isEqualTo(STREAM_TYPE_CONTROL_STREAM);
+        assertThat(VariableLengthInteger.parseLong(buffer)).isEqualTo(SettingsFrame.SETTINGS_FRAME_TYPE);
+        int payloadLength = (int) VariableLengthInteger.parseLong(buffer);
+        assertThat(buffer.remaining()).isEqualTo(payloadLength);
+        return new SettingsFrame().parsePayload(buffer);
     }
 
     @Test

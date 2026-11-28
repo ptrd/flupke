@@ -65,6 +65,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.*;
 import static tech.kwik.flupke.impl.Http3ConnectionImpl.*;
 import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_ENABLE_CONNECT_PROTOCOL;
+import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_MAX_FIELD_SECTION_SIZE;
 
 
 public class Http3ClientConnectionImplTest {
@@ -176,17 +177,10 @@ public class Http3ClientConnectionImplTest {
 
     @Test
     public void testClientSendsSettingsFrameOnControlStream() throws Exception {
-        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
-        QuicClientConnection quicConnection = mock(QuicClientConnection.class);
-        FieldSetter.setField(http3Connection, Http3ConnectionImpl.class.getDeclaredField("quicConnection"), quicConnection);
+        Http3ClientConnection http3Connection = createConnectionWithMaxHeaderSizeProperty("0");
+        byte[] controlStreamOutput = connectAndCaptureControlStreamOutput(http3Connection);
 
-        QuicStream quicStreamMock = mock(QuicStream.class);
-        ByteArrayOutputStream controlStreamOutput = new ByteArrayOutputStream();
-        when(quicStreamMock.getOutputStream()).thenReturn(controlStreamOutput);
-        when(quicConnection.createStream(anyBoolean())).thenReturn(quicStreamMock);
-        http3Connection.connect();
-
-        assertThat(controlStreamOutput.toByteArray()).isEqualTo(new byte[] {
+        assertThat(controlStreamOutput).isEqualTo(new byte[] {
                 0x00,  // type: control stream
                 0x04,  // frame type: SETTINGS
                 0x04,  // payload length
@@ -196,6 +190,55 @@ public class Http3ClientConnectionImplTest {
                 0x07,  // identifier: SETTINGS_QPACK_BLOCKED_STREAMS
                 0      // value
         });
+    }
+
+    @Test
+    public void clientSendsDefaultMaxFieldSectionSizeSetting() throws Exception {
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+
+        SettingsFrame settingsFrame = connectAndCaptureSettingsFrame(http3Connection);
+
+        assertThat(settingsFrame.getParameter(SETTINGS_MAX_FIELD_SECTION_SIZE))
+                .isEqualTo((long) Http3ClientConnectionImpl.DEFAULT_MAX_RECEIVED_HEADER_SIZE);
+    }
+
+    @Test
+    public void clientSendsMaxFieldSectionSizeSettingFromSystemProperty() throws Exception {
+        Http3ClientConnection http3Connection = createConnectionWithMaxHeaderSizeProperty("1000");
+
+        SettingsFrame settingsFrame = connectAndCaptureSettingsFrame(http3Connection);
+
+        assertThat(settingsFrame.getParameter(SETTINGS_MAX_FIELD_SECTION_SIZE)).isEqualTo(1000L);
+    }
+
+    @Test
+    public void clientDoesNotSendMaxFieldSectionSizeSettingWhenUnlimited() throws Exception {
+        Http3ClientConnection http3Connection = createConnectionWithMaxHeaderSizeProperty("0");
+
+        SettingsFrame settingsFrame = connectAndCaptureSettingsFrame(http3Connection);
+
+        assertThat(settingsFrame.getParameter(SETTINGS_MAX_FIELD_SECTION_SIZE)).isNull();
+    }
+
+    private byte[] connectAndCaptureControlStreamOutput(Http3ClientConnection http3Connection) throws Exception {
+        QuicClientConnection quicConnection = mock(QuicClientConnection.class);
+        FieldSetter.setField(http3Connection, Http3ConnectionImpl.class.getDeclaredField("quicConnection"), quicConnection);
+
+        QuicStream quicStreamMock = mock(QuicStream.class);
+        ByteArrayOutputStream controlStreamOutput = new ByteArrayOutputStream();
+        when(quicStreamMock.getOutputStream()).thenReturn(controlStreamOutput);
+        when(quicConnection.createStream(anyBoolean())).thenReturn(quicStreamMock);
+        http3Connection.connect();
+        return controlStreamOutput.toByteArray();
+    }
+
+    private SettingsFrame connectAndCaptureSettingsFrame(Http3ClientConnection http3Connection) throws Exception {
+        ByteBuffer buffer = ByteBuffer.wrap(connectAndCaptureControlStreamOutput(http3Connection));
+        assertThat(VariableLengthInteger.parseLong(buffer)).isEqualTo(0x00);  // stream type: control stream
+        assertThat(VariableLengthInteger.parseLong(buffer)).isEqualTo(SettingsFrame.SETTINGS_FRAME_TYPE);
+        int payloadLength = (int) VariableLengthInteger.parseLong(buffer);
+        assertThat(buffer.remaining()).isEqualTo(payloadLength);
+        return new SettingsFrame().parsePayload(buffer);
     }
     //endregion
 

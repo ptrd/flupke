@@ -32,6 +32,9 @@ public class SettingsFrame extends Http3Frame {
     // https://www.rfc-editor.org/rfc/rfc9114.html#name-settings
     public static final int SETTINGS_FRAME_TYPE = 0x04;
 
+    // https://www.rfc-editor.org/info/rfc9114/#section-7.2.4.1
+    public static final int SETTINGS_MAX_FIELD_SECTION_SIZE = 0x6;
+
     // https://www.rfc-editor.org/rfc/rfc9204.html#name-settings-registration
     public static final int QPACK_MAX_TABLE_CAPACITY = 0x01;
     public static final int QPACK_BLOCKED_STREAMS = 0x07;
