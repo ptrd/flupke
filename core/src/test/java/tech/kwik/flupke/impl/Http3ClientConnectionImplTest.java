@@ -1126,6 +1126,82 @@ public class Http3ClientConnectionImplTest {
         assertThat(result.body()).isNotNull();
         assertThat(result.headers().firstValue("wt-protocol")).isEmpty();
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 00",                       // reserved frame type 0x21 (N = 0) with empty payload
+            "4138 03 010203",              // reserved frame type 312 (N = 9) with non-empty payload
+            "4157 00 4176 05 0102030405",  // reserved frame types 343 and 374
+            "ee68bc2b47fb3e38 02 0102"     // reserved frame type encoded as 8-byte variable length integer
+    })
+    public void sendExtendedConnectShouldIgnoreReservedFramesBeforeHeadersFrame(String reservedFrames) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionBuilder()
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(new ByteArrayInputStream(ByteUtils.hexToBytes(reservedFrames + "01 00 00 03 616263")))
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+
+        // When
+        HttpResponse<HttpStream> result = http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100));
+
+        // Then
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.body().getInputStream().readAllBytes()).isEqualTo("abc".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "00 03 616263",        // DATA
+            "04 00",               // SETTINGS
+            "02 00",               // frame type reserved because it was used in HTTP/2
+            "21 00 00 03 616263"   // reserved frame followed by DATA
+    })
+    public void sendExtendedConnectShouldFailWhenFrameThatIsNotAllowedPrecedesHeadersFrame(String frames) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionBuilder()
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(new ByteArrayInputStream(ByteUtils.hexToBytes(frames + "01 00")))
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+
+        // Then
+        assertThatThrownBy(() ->
+                // When
+                http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100))
+        ).isInstanceOf(ProtocolException.class)
+                .hasMessageContaining("Expected headers frame");
+    }
+
+    @Test
+    public void sendExtendedConnectShouldLeadToConnectionErrorWhenTooManyUnknownFramesPrecedeHeadersFrame() throws Exception {
+        // Given
+        ByteArrayOutputStream response = new ByteArrayOutputStream();
+        for (int i = 0; i < MAX_UNKNOWN_FRAMES_BEFORE_HEADERS + 1; i++) {
+            response.write(new byte[] { 0x21, 0x00 });
+        }
+        response.write(MOCK_HEADER);
+        Http3ClientConnectionBuilder connectionBuilder = new Http3ClientConnectionBuilder();
+        Http3ClientConnection http3Connection = connectionBuilder
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(new ByteArrayInputStream(response.toByteArray()))
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100))
+        ).isInstanceOf(ProtocolException.class);
+
+        // Then
+        verifyClosedWith((QuicClientConnection) connectionBuilder.quicConnection(), H3_EXCESSIVE_LOAD);
+    }
     //endregion
 
     //region stream handlers

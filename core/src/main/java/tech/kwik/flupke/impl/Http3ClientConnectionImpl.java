@@ -491,7 +491,15 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         // PushbackInputStream only buffers the unread bytes, so it's safe to use it as a temporary wrapper for the
         // input stream (as long as all unread bytes are re-read before returning from this method).
         PushbackInputStream inputStream = new PushbackInputStream(httpStream.getInputStream(), 8);
-        long frameType = executing(() -> VariableLengthIntegerUtil.peekLong(inputStream)).convert(EOFException.class, () -> new ProtocolException());
+        long frameType = executing(() -> {
+            try {
+                return skipUnknownFramesBeforeHeaders(inputStream);
+            }
+            catch (ConnectionError e) {
+                connectionError(e.getHttp3ErrorCode());
+                throw new ProtocolException("H3 connection error: " + e.getHttp3ErrorCode());
+            }
+        }).convert(EOFException.class, () -> new ProtocolException());
         if (frameType == FRAME_TYPE_HEADERS) {
             HeadersFrame responseFrame = readHeadersFrame(inputStream, maxReceivedHeaderSize);
             HttpResponseInfo responseInfo;

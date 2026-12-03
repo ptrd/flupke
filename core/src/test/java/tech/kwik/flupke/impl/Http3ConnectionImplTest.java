@@ -24,14 +24,17 @@ import tech.kwik.core.QuicConnection;
 import tech.kwik.core.QuicStream;
 import tech.kwik.core.generic.VariableLengthInteger;
 import tech.kwik.flupke.HttpStream;
+import tech.kwik.flupke.test.ByteUtils;
 import tech.kwik.flupke.test.Http3ClientConnectionBuilder;
 import tech.kwik.flupke.test.Http3ConnectionBuilder;
 import tech.kwik.qpack.Encoder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.http.HttpHeaders;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -245,6 +248,87 @@ public class Http3ConnectionImplTest {
 
         // Then
         assertThat(new String(output.toByteArray())).isEqualTo("Hello World");
+    }
+    //endregion
+
+    //region unknown frames before headers frame
+    @Test
+    void unknownFramesBeforeHeadersFrameUpToTheLimitsShouldBeSkipped() throws Exception {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        int payloadLength = MAX_UNKNOWN_FRAMES_SIZE_BEFORE_HEADERS / MAX_UNKNOWN_FRAMES_BEFORE_HEADERS;
+        ByteArrayOutputStream streamData = new ByteArrayOutputStream();
+        for (int i = 0; i < MAX_UNKNOWN_FRAMES_BEFORE_HEADERS; i++) {
+            writeFrameHeader(0x21, payloadLength, streamData);
+            streamData.write(new byte[payloadLength]);
+        }
+        streamData.write(new byte[] { FRAME_TYPE_HEADERS, 0x00 });
+        PushbackInputStream inputStream = new PushbackInputStream(new ByteArrayInputStream(streamData.toByteArray()), 8);
+
+        // When
+        long frameType = connection.skipUnknownFramesBeforeHeaders(inputStream);
+
+        // Then
+        assertThat(frameType).isEqualTo(FRAME_TYPE_HEADERS);
+        assertThat(inputStream.readAllBytes()).isEqualTo(new byte[] { FRAME_TYPE_HEADERS, 0x00 });
+    }
+
+    @Test
+    void unknownFrameBeforeHeadersFrameShouldBeSkippedExactlyWhenStreamDoesNotSkip() throws Exception {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        InputStream streamThatDoesNotSkip = new FilterInputStream(new ByteArrayInputStream(ByteUtils.hexToBytes("4138 03 010203 01 00"))) {
+            @Override
+            public long skip(long n) {
+                return 0;
+            }
+        };
+        PushbackInputStream inputStream = new PushbackInputStream(streamThatDoesNotSkip, 8);
+
+        // When
+        long frameType = connection.skipUnknownFramesBeforeHeaders(inputStream);
+
+        // Then
+        assertThat(frameType).isEqualTo(FRAME_TYPE_HEADERS);
+        assertThat(inputStream.readAllBytes()).isEqualTo(new byte[] { FRAME_TYPE_HEADERS, 0x00 });
+    }
+
+    @Test
+    void tooManyUnknownFramesBeforeHeadersFrameShouldLeadToConnectionError() throws Exception {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        ByteArrayOutputStream streamData = new ByteArrayOutputStream();
+        for (int i = 0; i < MAX_UNKNOWN_FRAMES_BEFORE_HEADERS + 1; i++) {
+            writeFrameHeader(0x21, 0, streamData);
+        }
+        streamData.write(new byte[] { FRAME_TYPE_HEADERS, 0x00 });
+        PushbackInputStream inputStream = new PushbackInputStream(new ByteArrayInputStream(streamData.toByteArray()), 8);
+
+        assertThatThrownBy(() ->
+                // When
+                connection.skipUnknownFramesBeforeHeaders(inputStream))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(H3_EXCESSIVE_LOAD));
+    }
+
+    @Test
+    void unknownFramesBeforeHeadersFrameExceedingTotalSizeLimitShouldLeadToConnectionError() throws Exception {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        ByteArrayOutputStream streamData = new ByteArrayOutputStream();
+        writeFrameHeader(0x21, MAX_UNKNOWN_FRAMES_SIZE_BEFORE_HEADERS, streamData);
+        streamData.write(new byte[MAX_UNKNOWN_FRAMES_SIZE_BEFORE_HEADERS]);
+        // Payload of the last frame is omitted, so the limit can only be detected before that payload is read
+        writeFrameHeader(0x21, 1, streamData);
+        PushbackInputStream inputStream = new PushbackInputStream(new ByteArrayInputStream(streamData.toByteArray()), 8);
+
+        assertThatThrownBy(() ->
+                // When
+                connection.skipUnknownFramesBeforeHeaders(inputStream))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(H3_EXCESSIVE_LOAD));
     }
     //endregion
 
@@ -834,6 +918,11 @@ public class Http3ConnectionImplTest {
             payload[i] = (byte) (i * 7);
         }
         return payload;
+    }
+
+    private void writeFrameHeader(long frameType, long payloadLength, ByteArrayOutputStream output) throws IOException {
+        VariableLengthIntegerUtil.write(frameType, output);
+        VariableLengthIntegerUtil.write(payloadLength, output);
     }
 
     private byte[] concat(byte[]... arrays) {
