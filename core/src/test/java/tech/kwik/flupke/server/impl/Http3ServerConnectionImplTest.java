@@ -20,6 +20,8 @@ package tech.kwik.flupke.server.impl;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -32,7 +34,9 @@ import tech.kwik.flupke.impl.HeadersFrame;
 import tech.kwik.flupke.impl.Http3ConnectionImpl;
 import tech.kwik.flupke.impl.SettingsFrame;
 import tech.kwik.flupke.server.*;
+import tech.kwik.flupke.test.ByteUtils;
 import tech.kwik.flupke.test.CapturingEncoder;
+import tech.kwik.flupke.test.FieldReader;
 import tech.kwik.flupke.test.FieldSetter;
 import tech.kwik.flupke.test.NoOpEncoderDecoderBuilder;
 import tech.kwik.flupke.test.QuicStreamBuilder;
@@ -40,6 +44,7 @@ import tech.kwik.flupke.webtransport.impl.WebTransportExtensionFactory;
 import tech.kwik.qpack.Decoder;
 import tech.kwik.qpack.Encoder;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -175,6 +180,88 @@ public class Http3ServerConnectionImplTest {
 
         // Then
         assertThat(bodyContent.get()).isEqualTo("bodybody");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 00",                       // reserved frame type 0x21 (N = 0) with empty payload
+            "4138 03 010203",              // reserved frame type 312 (N = 9) with non-empty payload
+            "4157 00 4176 05 0102030405",  // reserved frame types 343 and 374
+            "ee68bc2b47fb3e38 02 0102"     // reserved frame type encoded as 8-byte variable length integer
+    })
+    void reservedFramesBeforeHeadersFrameShouldBeIgnored(String reservedFrames) throws Exception {
+        // Given
+        AtomicReference<String> bodyContent = new AtomicReference<>("");
+        HttpRequestHandler handler = (request, response) -> {
+            bodyContent.set(new String(request.body().readAllBytes()));
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "POST", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(ByteUtils.hexToBytes(reservedFrames));
+        requestData.write(fakeHeadersFrameData());
+        requestData.write(new byte[] { FRAME_TYPE_DATA, 0x04, 0x62, 0x6f, 0x64, 0x79 });
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        assertThat(bodyContent.get()).isEqualTo("body");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "00 04 626f6479",        // DATA
+            "04 00",                 // SETTINGS
+            "02 00",                 // frame type reserved because it was used in HTTP/2
+            "21 00 00 04 626f6479"   // reserved frame followed by DATA
+    })
+    void frameThatIsNotAllowedBeforeHeadersFrameShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "GET", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(ByteUtils.hexToBytes(frames));
+        requestData.write(fakeHeadersFrameData());
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.readRequestHeadersFrame(new ByteArrayInputStream(requestData.toByteArray()), MAX_FIELD_SECTION_SIZE))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(Http3ConnectionImpl.H3_FRAME_UNEXPECTED));
+    }
+
+    @Test
+    void tooManyUnknownFramesBeforeHeadersFrameShouldLeadToConnectionError() throws Exception {
+        // Given
+        HttpRequestHandler handler = mock(HttpRequestHandler.class);
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "GET", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        for (int i = 0; i < Http3ConnectionImpl.MAX_UNKNOWN_FRAMES_BEFORE_HEADERS + 1; i++) {
+            requestData.write(new byte[] { 0x21, 0x00 });
+        }
+        requestData.write(fakeHeadersFrameData());
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection).close(Http3ConnectionImpl.H3_EXCESSIVE_LOAD, null);
+        verify(handler, never()).handleRequest(any(), any());
     }
     //endregion
 
