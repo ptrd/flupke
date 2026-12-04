@@ -1,5 +1,14 @@
 # Releases
 
+## 0.9.6 (2026-11-28)
+
+- client: max response header size is now limited (default 384 KB, same as `java.net.http.HttpClient`), configurable with system property `jdk.http.maxHeaderSize`; exceeding it results in a `ProtocolException`
+- client: response body size can be limited with system property `tech.kwik.flupke.client.maxResponseSize`
+- client: sends `SETTINGS_MAX_FIELD_SECTION_SIZE` to inform the server of the max header size
+- server: path of extended CONNECT requests is now properly validated
+- limited the number of capsules accepted on a CONNECT stream
+- server fix: response body data written with a non-zero offset (`write(byte[], off, len)`) was truncated
+
 ## 0.9.5 (2026-11-23)
 
 - added support for HTTP/3 datagrams (RFC 9297), both on client and server
