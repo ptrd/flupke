@@ -108,6 +108,10 @@ public class Http3ConnectionImpl implements Http3Connection {
 
     // Maximum size of a SETTINGS frame payload a peer may send; RFC 9114 does not define a limit.
     public static final int MAX_SETTINGS_FRAME_SIZE = 5 * 1024;
+    // Maximum number and total payload size of frames of unknown type a peer may send before the HEADERS frame on a
+    // request stream; RFC 9114 does not define a limit.
+    public static final int MAX_UNKNOWN_FRAMES_BEFORE_HEADERS = 64;
+    public static final int MAX_UNKNOWN_FRAMES_SIZE_BEFORE_HEADERS = 16 * 1024;
 
     protected final QuicConnection quicConnection;
     protected InputStream peerEncoderStream;
@@ -495,6 +499,20 @@ public class Http3ConnectionImpl implements Http3Connection {
         return data;
     }
 
+    private void skipExact(InputStream inputStream, long length) throws IOException {
+        long remaining = length;
+        while (remaining > 0) {
+            long skipped = inputStream.skip(remaining);
+            if (skipped <= 0) {
+                if (inputStream.read() == -1) {
+                    throw new EOFException("Stream closed by peer");
+                }
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+    }
+
     protected void handleIncomingStream(QuicStream quicStream) {
         if (quicStream.isUnidirectional()) {
             handleUnidirectionalStream(quicStream);
@@ -514,6 +532,45 @@ public class Http3ConnectionImpl implements Http3Connection {
                 frameType != FRAME_TYPE_PUSH_PROMISE &&
                 frameType != FRAME_TYPE_GOAWAY &&
                 frameType != FRAME_TYPE_MAX_PUSH_ID;
+    }
+
+    private static boolean isReservedHttp2FrameType(long frameType) {
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.8
+        // "Frame types that were used in HTTP/2 where there is no corresponding HTTP/3 frame have also been reserved
+        //  (Section 11.2.1). These frame types MUST NOT be sent, and their receipt MUST be treated as a connection
+        //  error of type H3_FRAME_UNEXPECTED."
+        return frameType == 0x02 || frameType == 0x06 || frameType == 0x08 || frameType == 0x09;
+    }
+
+    /**
+     * Skips the frames of unknown type that precede the HEADERS frame on a request stream.
+     * @param inputStream  pushback buffer must be at least 8 bytes!
+     * @return the type of the first frame that is not skipped; that frame is left unread on the stream
+     */
+    protected long skipUnknownFramesBeforeHeaders(PushbackInputStream inputStream) throws IOException, ConnectionError {
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+        // "Frames of unknown types (Section 9), including reserved frames (Section 7.2.8) MAY be sent on a request or
+        //  push stream before, after, or interleaved with other frames described in this section."
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-9
+        // "Implementations MUST ignore unknown or unsupported values in all extensible protocol elements."
+        int framesSkipped = 0;
+        long bytesSkipped = 0;
+        long frameType = VariableLengthIntegerUtil.peekLong(inputStream);
+        while (unknownFrameType(frameType) && !isReservedHttp2FrameType(frameType)) {
+            VariableLengthInteger.parseLong(inputStream);  // Consume the (peeked) frame type
+            long frameLength = VariableLengthInteger.parseLong(inputStream);
+            framesSkipped++;
+            bytesSkipped += frameLength;
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-10.5
+            // "Implementations SHOULD track the use of these features and set limits on their use. An endpoint MAY treat
+            //  activity that is suspicious as a connection error of type H3_EXCESSIVE_LOAD"
+            if (framesSkipped > MAX_UNKNOWN_FRAMES_BEFORE_HEADERS || bytesSkipped > MAX_UNKNOWN_FRAMES_SIZE_BEFORE_HEADERS) {
+                throw new ConnectionError(H3_EXCESSIVE_LOAD);
+            }
+            skipExact(inputStream, frameLength);
+            frameType = VariableLengthIntegerUtil.peekLong(inputStream);
+        }
+        return frameType;
     }
 
     /**

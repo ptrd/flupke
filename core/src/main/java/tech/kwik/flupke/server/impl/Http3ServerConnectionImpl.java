@@ -215,7 +215,11 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
-    HeadersFrame readRequestHeadersFrame(InputStream inputStream, long maxHeadersSize) throws IOException, HttpError, ConnectionError, StreamError {
+    HeadersFrame readRequestHeadersFrame(InputStream requestStream, long maxHeadersSize) throws IOException, HttpError, ConnectionError, StreamError {
+        // PushbackInputStream only buffers the unread bytes, so it's safe to use it as a temporary wrapper for the
+        // input stream (as long as all unread bytes are re-read before returning from this method).
+        PushbackInputStream inputStream = new PushbackInputStream(requestStream, 8);
+        skipUnknownFramesBeforeHeaders(inputStream);
         long frameType = VariableLengthInteger.parseLong(inputStream);
         // https://www.rfc-editor.org/rfc/rfc9114.html#name-expressing-http-semantics-i
         // "An HTTP message (request or response) consists of:
