@@ -28,7 +28,9 @@ import java.util.function.BiConsumer;
 import java.util.function.LongConsumer;
 
 import static tech.kwik.flupke.impl.Http3ConnectionImpl.FRAME_TYPE_DATA;
+import static tech.kwik.flupke.impl.Http3ConnectionImpl.FRAME_TYPE_HEADERS;
 import static tech.kwik.flupke.impl.Http3ConnectionImpl.H3_FRAME_ERROR;
+import static tech.kwik.flupke.impl.Http3ConnectionImpl.H3_FRAME_UNEXPECTED;
 
 public class DataFramesReader extends InputStream {
 
@@ -37,8 +39,9 @@ public class DataFramesReader extends InputStream {
     private long remainingDataFrameContent;
     private ConnectionError dataFramesStreamException;
     private long totalDataRead;
+    private boolean trailingHeadersFrameReceived;
     private BiConsumer<Long, PushbackInputStream> nonDataFrameHandler = this::handleNonDataFrame;
-    private LongConsumer gotDataFrameCallback = (x) -> {};
+    private LongConsumer gotDataFrameCallback = this::checkDataFrameAllowed;
 
     public DataFramesReader(InputStream inputStream, long maxDataSize) {
         this.maxDataSize = maxDataSize > 0 ? maxDataSize : Long.MAX_VALUE;
@@ -100,6 +103,14 @@ public class DataFramesReader extends InputStream {
     }
 
     private void handleNonDataFrame(long frameType, PushbackInputStream dataFramesStream) {
+        if (frameType == FRAME_TYPE_HEADERS && !trailingHeadersFrameReceived) {
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+            // "3. optionally, the trailer section, if present, sent as a single HEADERS frame."
+            trailingHeadersFrameReceived = true;
+        }
+        else if (! Http3ConnectionImpl.unknownFrameType(frameType)) {
+            invalidFrameSequence();
+        }
         try {
             long frameLength = VariableLengthInteger.parseLong(dataFramesStream);
             // https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.8
@@ -111,6 +122,21 @@ public class DataFramesReader extends InputStream {
         catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private void checkDataFrameAllowed(long dataFrameLength) {
+        if (trailingHeadersFrameReceived) {
+            invalidFrameSequence();
+        }
+    }
+
+    private void invalidFrameSequence() {
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+        // "Receipt of an invalid sequence of frames MUST be treated as a connection error of type H3_FRAME_UNEXPECTED.
+        //  In particular, a DATA frame before any HEADERS frame, or a HEADERS or DATA frame after the trailing HEADERS
+        //  frame, is considered invalid. Other frame types, especially unknown frame types, might be permitted subject
+        //  to their own rules; see Section 9."
+        throw new UncheckedConnectionError(new ConnectionError(H3_FRAME_UNEXPECTED));
     }
 
     public InputStream getDataFramesStream() {
