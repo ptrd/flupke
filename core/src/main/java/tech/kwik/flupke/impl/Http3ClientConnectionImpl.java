@@ -510,6 +510,9 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             }
         }
         else {
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+            // "Receipt of an invalid sequence of frames MUST be treated as a connection error of type H3_FRAME_UNEXPECTED."
+            connectionError(H3_FRAME_UNEXPECTED);
             throw new ProtocolException("Expected headers frame, got frame type " + frameType);
         }
     }

@@ -1253,12 +1253,15 @@ public class Http3ClientConnectionImplTest {
     @ValueSource(strings = {
             "00 03 616263",        // DATA
             "04 00",               // SETTINGS
+            "05 01 00",            // PUSH_PROMISE
+            "07 01 00",            // GOAWAY
             "02 00",               // frame type reserved because it was used in HTTP/2
             "21 00 00 03 616263"   // reserved frame followed by DATA
     })
     public void sendExtendedConnectShouldFailWhenFrameThatIsNotAllowedPrecedesHeadersFrame(String frames) throws Exception {
         // Given
-        Http3ClientConnection http3Connection = new Http3ClientConnectionBuilder()
+        Http3ClientConnectionBuilder connectionBuilder = new Http3ClientConnectionBuilder();
+        Http3ClientConnection http3Connection = connectionBuilder
                 .withEnableConnectProtocolSettings()
                 .withBidirectionalQuicStream(new ByteArrayInputStream(ByteUtils.hexToBytes(frames + "01 00")))
                 .build();
@@ -1266,12 +1269,31 @@ public class Http3ClientConnectionImplTest {
                 .uri(new URI("https://example.com/wt"))
                 .build();
 
-        // Then
+        // When
         assertThatThrownBy(() ->
-                // When
                 http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100))
         ).isInstanceOf(ProtocolException.class)
                 .hasMessageContaining("Expected headers frame");
+
+        // Then
+        verifyClosedWith((QuicClientConnection) connectionBuilder.quicConnection(), H3_FRAME_UNEXPECTED);
+    }
+
+    @Test
+    public void sendConnectShouldLeadToConnectionErrorWhenDataFramePrecedesHeadersFrame() throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes("00 03 616263 01 00"));
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("http://proxy.net:443"))
+                .build();
+
+        // When
+        assertThatThrownBy(() -> http3Connection.sendConnect(connectRequest))
+                .isInstanceOf(ProtocolException.class);
+
+        // Then
+        verifyClosedWith(quicConnection, H3_FRAME_UNEXPECTED);
     }
 
     @Test
