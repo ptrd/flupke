@@ -49,6 +49,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpHeaders;
 import java.nio.ByteBuffer;
@@ -1041,6 +1042,40 @@ public class Http3ServerConnectionImplTest {
         assertThat(encoder.getCapturedHeaders().get(":status")).isEqualTo("403");
         verify(outputStream).close();
         verify(extensionHandler, never()).handleExtendedConnect(any(HttpHeaders.class), anyString(), anyString(), anyString(), any(BiConsumer.class), any(HttpStream.class));
+    }
+
+    @Test
+    void frameOfKnownTypeOtherThanDataOnExtendedConnectStreamShouldLeadToConnectionError() throws Exception {
+        // Given
+        AtomicReference<IOException> readError = new AtomicReference<>();
+        Http3ServerExtension extensionHandler = (headers, protocol, authority, pathAndQuery, statusCallback, requestResponseStream) -> {
+            statusCallback.accept(200, Map.of());
+            try {
+                requestResponseStream.getInputStream().readAllBytes();
+            }
+            catch (IOException e) {
+                readError.set(e);
+            }
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "CONNECT", ":protocol", "webtransport", ":scheme", "https", ":authority", "example.com", ":path", "/"))
+                .withHandler((req, resp) -> resp.setStatus(200))
+                .withExtensionHandler("webtransport", http3ServerConnection -> extensionHandler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(fakeHeadersFrameData());
+        //                                    Data         Settings Data
+        requestData.write(ByteUtils.hexToBytes("00 03 616263 04 00    00 03 646566"));
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        assertThat(readError.get()).isInstanceOf(ProtocolException.class);
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection).close(Http3ConnectionImpl.H3_FRAME_UNEXPECTED, null);
     }
 
     @Test

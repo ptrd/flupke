@@ -1431,6 +1431,56 @@ public class Http3ClientConnectionImplTest {
         // Then
         assertThat(received).isEqualTo(new byte[] { 0x00, 0x01, 0x02, 0x03 });
     }
+
+    @Test
+    public void framesOfUnknownTypeOnConnectStreamShouldBeIgnored() throws Exception {
+        // Given
+        Http3ClientConnectionBuilder connectionBuilder = new Http3ClientConnectionBuilder();
+        //                                                                          Headers Data         Reserved Reserved       Data
+        ByteArrayInputStream quicInputStream = new ByteArrayInputStream(ByteUtils.hexToBytes("01 00   00 03 616263 21 00    4138 03 010203 00 03 646566"));
+        Http3ClientConnection http3Connection = connectionBuilder
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(quicInputStream)
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+        HttpStream connectStream = http3Connection.sendExtendedConnect(connectRequest, "webtransport", "https", Duration.ofMillis(100));
+
+        // When
+        byte[] received = connectStream.getInputStream().readAllBytes();
+
+        // Then
+        assertThat(received).isEqualTo("abcdef".getBytes(StandardCharsets.US_ASCII));
+        verifyNotClosed((QuicClientConnection) connectionBuilder.quicConnection());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "01 00",   // HEADERS
+            "04 00",   // SETTINGS
+            "02 00"    // frame type reserved because it was used in HTTP/2
+    })
+    public void frameOfKnownTypeOtherThanDataOnConnectStreamShouldLeadToConnectionError(String frame) throws Exception {
+        // Given
+        Http3ClientConnectionBuilder connectionBuilder = new Http3ClientConnectionBuilder();
+        ByteArrayInputStream quicInputStream = new ByteArrayInputStream(ByteUtils.hexToBytes("01 00 00 03 616263" + frame + "00 03 646566"));
+        Http3ClientConnection http3Connection = connectionBuilder
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(quicInputStream)
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+        HttpStream connectStream = http3Connection.sendExtendedConnect(connectRequest, "webtransport", "https", Duration.ofMillis(100));
+
+        // When
+        assertThatThrownBy(() -> connectStream.getInputStream().readAllBytes())
+                .isInstanceOf(ProtocolException.class);
+
+        // Then
+        verifyClosedWith((QuicClientConnection) connectionBuilder.quicConnection(), H3_FRAME_UNEXPECTED);
+    }
     //endregion
 
     //region helpers

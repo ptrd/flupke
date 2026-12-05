@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
+import java.net.ProtocolException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
@@ -694,6 +695,19 @@ public class Http3ConnectionImpl implements Http3Connection {
                         frameType = VariableLengthInteger.parseLong(sourceInputStream);    // will throw if eof
                         frameLength = VariableLengthInteger.parseLong(sourceInputStream);  // will throw if eof
                         if (frameType != FRAME_TYPE_DATA) {
+                            if (! unknownFrameType(frameType)) {
+                                // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.4
+                                // "Once the CONNECT method has completed, only DATA frames are permitted to be sent on
+                                //  the stream. Extension frames MAY be used if specifically permitted by the definition
+                                //  of the extension. Receipt of any other known frame type MUST be treated as a
+                                //  connection error of type H3_FRAME_UNEXPECTED."
+                                // https://www.rfc-editor.org/rfc/rfc9297#section-3.2
+                                // "Therefore, once both endpoints agree to use the Capsule Protocol, the frame usage
+                                //  requirements of the stream change as specified in Section 8.5 of [HTTP/2] and
+                                //  Section 4.4 of [HTTP/3]."
+                                connectionError(H3_FRAME_UNEXPECTED);
+                                throw new ProtocolException("H3 connection error: " + H3_FRAME_UNEXPECTED);
+                            }
                             sourceInputStream.skip(frameLength);
                         }
                     }

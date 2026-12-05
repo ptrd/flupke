@@ -19,6 +19,8 @@
 package tech.kwik.flupke.impl;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tech.kwik.core.QuicConnection;
 import tech.kwik.core.QuicStream;
@@ -35,6 +37,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
+import java.net.ProtocolException;
 import java.net.http.HttpHeaders;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -611,22 +614,76 @@ public class Http3ConnectionImplTest {
         assertThat(received).isEqualTo(payload);
     }
 
-    @Test
-    void httpStreamShouldReturnEndOfStreamWhenTrailersHeadersFrameFollowsData() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 03 010203",              // reserved frame type 0x21 (N = 0)
+            "2f 00",                     // frame type unknown to this implementation
+            "ee68bc2b47fb3e38 02 0102"   // reserved frame type encoded as 8-byte variable length integer
+    })
+    void httpStreamShouldIgnoreFramesOfUnknownType(String unknownFrame) throws Exception {
         // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        byte[] payload1 = createPayload(10);
+        byte[] payload2 = createPayload(20);
+        HttpStream httpStream = createHttpStreamWithInput(quicConnection, concat(dataFrames(payload1), ByteUtils.hexToBytes(unknownFrame), dataFrames(payload2)));
+
+        // When
+        byte[] received = httpStream.getInputStream().readAllBytes();
+
+        // Then
+        assertThat(received).isEqualTo(concat(payload1, payload2));
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @Test
+    void httpStreamShouldLeadToConnectionErrorWhenTrailersHeadersFrameFollowsData() throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
         byte[] payload1 = createPayload(10);
         byte[] payload2 = createPayload(20);
         HttpHeaders trailers = HttpHeaders.of(Map.of("x-checksum", List.of("abc")), (a, b) -> true);
         byte[] trailersFrame = new HeadersFrame(trailers, Map.of()).toBytes(Encoder.newBuilder().build());
-        HttpStream httpStream = createHttpStreamWithInput(concat(dataFrames(payload1, payload2), trailersFrame));
+        HttpStream httpStream = createHttpStreamWithInput(quicConnection, concat(dataFrames(payload1, payload2), trailersFrame));
         InputStream inputStream = httpStream.getInputStream();
 
         // When
-        byte[] received = inputStream.readAllBytes();
+        byte[] received = inputStream.readNBytes(payload1.length + payload2.length);
 
         // Then
         assertThat(received).isEqualTo(concat(payload1, payload2));
-        assertThat(inputStream.read()).isEqualTo(-1);
+        assertThatThrownBy(() -> inputStream.read())
+                .isInstanceOf(ProtocolException.class);
+        verify(quicConnection).close(H3_FRAME_UNEXPECTED, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "01 00",      // HEADERS
+            "03 01 00",   // CANCEL_PUSH
+            "04 00",      // SETTINGS
+            "05 01 00",   // PUSH_PROMISE
+            "07 01 00",   // GOAWAY
+            "0d 01 00",   // MAX_PUSH_ID
+            "02 00",      // frame types reserved because they were used in HTTP/2
+            "06 00",
+            "08 00",
+            "09 00"
+    })
+    void httpStreamShouldLeadToConnectionErrorWhenFrameOfKnownTypeOtherThanDataIsReceived(String frame) throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        byte[] payload = createPayload(10);
+        HttpStream httpStream = createHttpStreamWithInput(quicConnection, concat(dataFrames(payload), ByteUtils.hexToBytes(frame), dataFrames(payload)));
+        InputStream inputStream = httpStream.getInputStream();
+
+        // When
+        byte[] received = inputStream.readNBytes(payload.length);
+
+        // Then
+        assertThat(received).isEqualTo(payload);
+        assertThatThrownBy(() -> inputStream.read())
+                .isInstanceOf(ProtocolException.class);
+        verify(quicConnection).close(H3_FRAME_UNEXPECTED, null);
     }
     //endregion
 
@@ -897,7 +954,11 @@ public class Http3ConnectionImplTest {
 
     //region helper methods
     private HttpStream createHttpStreamWithInput(byte[] input) {
-        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        return createHttpStreamWithInput(mock(QuicConnection.class), input);
+    }
+
+    private HttpStream createHttpStreamWithInput(QuicConnection quicConnection, byte[] input) {
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(quicConnection, false);
         QuicStream quicStream = mock(QuicStream.class);
         when(quicStream.getInputStream()).thenReturn(new ByteArrayInputStream(input));
         return connection.new HttpStreamImpl(quicStream);
