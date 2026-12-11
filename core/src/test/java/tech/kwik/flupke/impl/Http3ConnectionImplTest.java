@@ -657,6 +657,49 @@ public class Http3ConnectionImplTest {
         verify(quicConnection, never()).close(anyLong(), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 00",
+            "4138 03 010203",
+            "21 00  4157 02 0102"
+    })
+    void httpStreamShouldIgnoreUnknownFramesAfterLastDataFrame(String unknownFrames) throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        byte[] payload = createPayload(10);
+        HttpStream httpStream = createHttpStreamWithInput(quicConnection, concat(dataFrames(payload), ByteUtils.hexToBytes(unknownFrames)));
+
+        // When
+        byte[] received = httpStream.getInputStream().readAllBytes();
+
+        // Then
+        assertThat(received).isEqualTo(payload);
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 05 010203",   // payload truncated
+            "21",             // frame length missing
+            "ee68bc"          // frame type truncated
+    })
+    void httpStreamShouldLeadToConnectionErrorWhenUnknownFrameAtEndOfStreamIsTruncated(String truncatedFrame) throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        byte[] payload = createPayload(10);
+        HttpStream httpStream = createHttpStreamWithInput(quicConnection, concat(dataFrames(payload), ByteUtils.hexToBytes(truncatedFrame)));
+        InputStream inputStream = httpStream.getInputStream();
+
+        // When
+        byte[] received = inputStream.readNBytes(payload.length);
+
+        // Then
+        assertThat(received).isEqualTo(payload);
+        assertThatThrownBy(() -> inputStream.read())
+                .isInstanceOf(ProtocolException.class);
+        verify(quicConnection).close(H3_FRAME_ERROR, null);
+    }
+
     @Test
     void httpStreamShouldLeadToConnectionErrorWhenTrailersHeadersFrameFollowsData() throws Exception {
         // Given

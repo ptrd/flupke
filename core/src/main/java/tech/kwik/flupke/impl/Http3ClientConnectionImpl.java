@@ -819,7 +819,8 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                     frameSequenceChecker.gotOther(frameType);
                     // If it gets here, the frame can and should be ignored.
                     long frameLength = VariableLengthInteger.parseLong(inputStream);
-                    inputStream.skip(frameLength);
+                    // Must skip exactly, so that a truncated frame is detected (and treated as a connection error).
+                    skipExact(inputStream, frameLength);
                 }
                 catch (IOException e) {
                     throw new UncheckedIOException(e);

@@ -431,6 +431,44 @@ public class Http3ClientConnectionImplTest {
         assertThat(httpResponse.body()).isEqualTo("Nice!");
         assertThat(httpResponse.headers().firstValue("x-trailer")).contains("present");
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "01 00  00 05 4e69636521  21 00",                  // after last data frame
+            "01 00  00 05 4e69636521  4138 03 010203",         // after last data frame, with payload
+            "01 00  00 05 4e69636521  21 00  01 00",           // between last data frame and trailing headers frame
+            "01 00  00 05 4e69636521  01 00  4157 00",         // after trailing headers frame
+            "01 00  00 05 4e69636521  01 00  4157 00  21 00"   // multiple after trailing headers frame
+    })
+    void unknownFramesAfterResponseDataShouldBeIgnored(String frames) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes(frames));
+
+        // When
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+
+        // Then
+        assertThat(httpResponse.statusCode()).isEqualTo(200);
+        assertThat(httpResponse.body()).isEqualTo("Nice!");
+        verifyNotClosed(quicConnection);
+    }
+
+    @Test
+    void unknownFramesInResponseWithoutDataFramesShouldBeIgnored() throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        //                                                        Headers Reserved Reserved
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes("01 00   21 00    4138 03 010203"));
+
+        // When
+        HttpResponse<String> httpResponse = http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+
+        // Then
+        assertThat(httpResponse.statusCode()).isEqualTo(200);
+        assertThat(httpResponse.body()).isEmpty();
+        verifyNotClosed(quicConnection);
+    }
     //endregion
 
     //region response error handling
@@ -514,6 +552,28 @@ public class Http3ClientConnectionImplTest {
 
         // Then
         verifyClosedWith(quicConnection, H3_FRAME_UNEXPECTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "01 00  00 05 4e69636521  21 05 010203",         // payload of unknown frame truncated
+            "01 00  00 05 4e69636521  21",                   // length of unknown frame missing
+            "01 00  00 05 4e69636521  ee68bc",               // type of unknown frame truncated
+            "01 00  21 05 010203",                           // response without data frames
+            "01 00  00 05 4e69636521  01 00  21 05 0102"     // after trailing headers frame
+    })
+    void truncatedUnknownFrameAtEndOfResponseShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes(frames));
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(IOException.class);
+
+        // Then
+        verifyClosedWith(quicConnection, H3_FRAME_ERROR);
     }
 
     @Test

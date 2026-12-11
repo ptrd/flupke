@@ -611,6 +611,84 @@ public class Http3ServerConnectionImplTest {
                         assertThat(error.getHttp3ErrorCode()).isEqualTo(Http3ConnectionImpl.H3_FRAME_UNEXPECTED));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "21 00  00 04 626f6479",                  // before first data frame
+            "00 04 626f6479  4138 03 010203",         // after last data frame
+            "00 04 626f6479  21 00  01 00",           // between last data frame and trailing headers frame
+            "00 04 626f6479  01 00  4157 00",         // after trailing headers frame
+            "00 04 626f6479  01 00  4157 00  21 00"   // multiple after trailing headers frame
+    })
+    void unknownFramesAnywhereInRequestBodyShouldBeIgnored(String frames) throws Exception {
+        // Given
+        AtomicReference<String> bodyContent = new AtomicReference<>();
+        HttpRequestHandler handler = (request, response) -> {
+            bodyContent.set(new String(request.body().readAllBytes()));
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHandler(handler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(ByteUtils.hexToBytes(frames)).build();
+
+        // When
+        http3Connection.handleHttpRequest(new HeadersFrame(":method", "POST", ":path", "/"), requestResponseStream, noOpEncoderDecoderBuilder.encoder());
+
+        // Then
+        assertThat(bodyContent.get()).isEqualTo("body");
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @Test
+    void unknownFramesInRequestWithoutDataFramesShouldBeIgnored() throws Exception {
+        // Given
+        AtomicReference<String> bodyContent = new AtomicReference<>();
+        HttpRequestHandler handler = (request, response) -> {
+            bodyContent.set(new String(request.body().readAllBytes()));
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHandler(handler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(ByteUtils.hexToBytes("21 00  4138 03 010203")).build();
+
+        // When
+        http3Connection.handleHttpRequest(new HeadersFrame(":method", "POST", ":path", "/"), requestResponseStream, noOpEncoderDecoderBuilder.encoder());
+
+        // Then
+        assertThat(bodyContent.get()).isEmpty();
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "00 04 626f6479  21 05 010203",          // payload of unknown frame truncated
+            "00 04 626f6479  21",                    // length of unknown frame missing
+            "00 04 626f6479  ee68bc",                // type of unknown frame truncated
+            "21 05 010203",                          // request without data frames
+            "00 04 626f6479  01 00  21 05 0102"      // after trailing headers frame
+    })
+    void truncatedUnknownFrameAtEndOfRequestBodyShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        HttpRequestHandler handler = (request, response) -> {
+            request.body().readAllBytes();
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHandler(handler)
+                .buildServerConnection();
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(ByteUtils.hexToBytes(frames)).build();
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.handleHttpRequest(new HeadersFrame(":method", "POST", ":path", "/"), requestResponseStream, noOpEncoderDecoderBuilder.encoder()))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(Http3ConnectionImpl.H3_FRAME_ERROR));
+    }
+
     @Test
     void afterReadingRequestStreamItShouldBeClosed() throws Exception {
         // Given

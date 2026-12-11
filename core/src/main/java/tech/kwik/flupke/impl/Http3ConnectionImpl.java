@@ -500,7 +500,11 @@ public class Http3ConnectionImpl implements Http3Connection {
         return data;
     }
 
-    private void skipExact(InputStream inputStream, long length) throws IOException {
+    /**
+     * Skips exactly the given number of bytes.
+     * @throws EOFException  when the stream ends before the given number of bytes is skipped
+     */
+    protected static void skipExact(InputStream inputStream, long length) throws IOException {
         long remaining = length;
         while (remaining > 0) {
             long skipped = inputStream.skip(remaining);
@@ -696,23 +700,32 @@ public class Http3ConnectionImpl implements Http3Connection {
                             return;
                         }
                         sourceInputStream.unread(firstByte);
-                        frameType = VariableLengthInteger.parseLong(sourceInputStream);    // will throw if eof
-                        frameLength = VariableLengthInteger.parseLong(sourceInputStream);  // will throw if eof
-                        if (frameType != FRAME_TYPE_DATA) {
-                            if (! unknownFrameType(frameType) || isReservedHttp2FrameType(frameType)) {
-                                // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.4
-                                // "Once the CONNECT method has completed, only DATA frames are permitted to be sent on
-                                //  the stream. Extension frames MAY be used if specifically permitted by the definition
-                                //  of the extension. Receipt of any other known frame type MUST be treated as a
-                                //  connection error of type H3_FRAME_UNEXPECTED."
-                                // https://www.rfc-editor.org/rfc/rfc9297#section-3.2
-                                // "Therefore, once both endpoints agree to use the Capsule Protocol, the frame usage
-                                //  requirements of the stream change as specified in Section 8.5 of [HTTP/2] and
-                                //  Section 4.4 of [HTTP/3]."
-                                connectionError(H3_FRAME_UNEXPECTED);
-                                throw new ProtocolException("H3 connection error: " + H3_FRAME_UNEXPECTED);
+                        try {
+                            frameType = VariableLengthInteger.parseLong(sourceInputStream);
+                            frameLength = VariableLengthInteger.parseLong(sourceInputStream);
+                            if (frameType != FRAME_TYPE_DATA) {
+                                if (! unknownFrameType(frameType) || isReservedHttp2FrameType(frameType)) {
+                                    // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.4
+                                    // "Once the CONNECT method has completed, only DATA frames are permitted to be sent on
+                                    //  the stream. Extension frames MAY be used if specifically permitted by the definition
+                                    //  of the extension. Receipt of any other known frame type MUST be treated as a
+                                    //  connection error of type H3_FRAME_UNEXPECTED."
+                                    // https://www.rfc-editor.org/rfc/rfc9297#section-3.2
+                                    // "Therefore, once both endpoints agree to use the Capsule Protocol, the frame usage
+                                    //  requirements of the stream change as specified in Section 8.5 of [HTTP/2] and
+                                    //  Section 4.4 of [HTTP/3]."
+                                    connectionError(H3_FRAME_UNEXPECTED);
+                                    throw new ProtocolException("H3 connection error: " + H3_FRAME_UNEXPECTED);
+                                }
+                                skipExact(sourceInputStream, frameLength);
                             }
-                            sourceInputStream.skip(frameLength);
+                        }
+                        catch (EOFException e) {
+                            // https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1
+                            // "When a stream terminates cleanly, if the last frame on the stream was truncated, this
+                            //  MUST be treated as a connection error of type H3_FRAME_ERROR."
+                            connectionError(H3_FRAME_ERROR);
+                            throw new ProtocolException("H3 connection error: " + H3_FRAME_ERROR);
                         }
                     }
                     while (frameType != FRAME_TYPE_DATA || frameLength == 0);

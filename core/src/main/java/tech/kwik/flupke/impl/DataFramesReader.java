@@ -117,7 +117,8 @@ public class DataFramesReader extends InputStream {
             // "These frames have no semantics, and they MAY be sent on any stream where frames are allowed to be sent. "
             // https://www.rfc-editor.org/rfc/rfc9114.html#section-9
             // "Implementations MUST ignore unknown or unsupported values in all extensible protocol elements."
-            dataFramesStream.skip(frameLength);
+            // Must skip exactly, so that a truncated frame is detected (and treated as a connection error).
+            Http3ConnectionImpl.skipExact(dataFramesStream, frameLength);
         }
         catch (IOException e) {
             throw new UncheckedIOException(e);
