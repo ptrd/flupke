@@ -547,6 +547,8 @@ public class Http3ConnectionImpl implements Http3Connection {
      * Skips the frames of unknown type that precede the HEADERS frame on a request stream.
      * @param inputStream  pushback buffer must be at least 8 bytes!
      * @return the type of the first frame that is not skipped; that frame is left unread on the stream
+     * @throws ConnectionError  with H3_FRAME_UNEXPECTED when a frame type reserved because it was used in HTTP/2 is
+     * encountered, or with H3_EXCESSIVE_LOAD when the number or total size of the skipped frames exceeds the limits
      */
     protected long skipUnknownFramesBeforeHeaders(PushbackInputStream inputStream) throws IOException, ConnectionError {
         // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
@@ -557,7 +559,10 @@ public class Http3ConnectionImpl implements Http3Connection {
         int framesSkipped = 0;
         long bytesSkipped = 0;
         long frameType = VariableLengthIntegerUtil.peekLong(inputStream);
-        while (unknownFrameType(frameType) && !isReservedHttp2FrameType(frameType)) {
+        while (unknownFrameType(frameType)) {
+            if (isReservedHttp2FrameType(frameType)) {
+                throw new ConnectionError(H3_FRAME_UNEXPECTED);
+            }
             VariableLengthInteger.parseLong(inputStream);  // Consume the (peeked) frame type
             long frameLength = VariableLengthInteger.parseLong(inputStream);
             framesSkipped++;

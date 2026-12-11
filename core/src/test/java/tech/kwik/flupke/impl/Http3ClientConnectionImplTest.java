@@ -1276,7 +1276,6 @@ public class Http3ClientConnectionImplTest {
             "04 00",               // SETTINGS
             "05 01 00",            // PUSH_PROMISE
             "07 01 00",            // GOAWAY
-            "02 00",               // frame type reserved because it was used in HTTP/2
             "21 00 00 03 616263"   // reserved frame followed by DATA
     })
     public void sendExtendedConnectShouldFailWhenFrameThatIsNotAllowedPrecedesHeadersFrame(String frames) throws Exception {
@@ -1295,6 +1294,34 @@ public class Http3ClientConnectionImplTest {
                 http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100))
         ).isInstanceOf(ProtocolException.class)
                 .hasMessageContaining("Expected headers frame");
+
+        // Then
+        verifyClosedWith((QuicClientConnection) connectionBuilder.quicConnection(), H3_FRAME_UNEXPECTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "02 00",               // frame types reserved because they were used in HTTP/2
+            "06 00",
+            "08 00",
+            "09 00",
+            "21 00 02 00"          // reserved frame followed by frame used in HTTP/2
+    })
+    public void sendExtendedConnectShouldFailWhenFrameTypeReservedBecauseItWasUsedInHttp2PrecedesHeadersFrame(String frames) throws Exception {
+        // Given
+        Http3ClientConnectionBuilder connectionBuilder = new Http3ClientConnectionBuilder();
+        Http3ClientConnection http3Connection = connectionBuilder
+                .withEnableConnectProtocolSettings()
+                .withBidirectionalQuicStream(new ByteArrayInputStream(ByteUtils.hexToBytes(frames + "01 00")))
+                .build();
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("https://example.com/wt"))
+                .build();
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.sendExtendedConnectAndGetResponse(connectRequest, "webtransport", "https", Duration.ofMillis(100))
+        ).isInstanceOf(ProtocolException.class);
 
         // Then
         verifyClosedWith((QuicClientConnection) connectionBuilder.quicConnection(), H3_FRAME_UNEXPECTED);

@@ -333,6 +333,28 @@ public class Http3ConnectionImplTest {
                 .isInstanceOfSatisfying(ConnectionError.class, error ->
                         assertThat(error.getHttp3ErrorCode()).isEqualTo(H3_EXCESSIVE_LOAD));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "02 00",          // frame types reserved because they were used in HTTP/2
+            "06 00",
+            "08 00",
+            "09 00",
+            "21 00 02 00"     // reserved frame followed by frame used in HTTP/2
+    })
+    void frameTypeReservedBecauseItWasUsedInHttp2BeforeHeadersFrameShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        byte[] streamData = ByteUtils.hexToBytes(frames + "01 00");
+        PushbackInputStream inputStream = new PushbackInputStream(new ByteArrayInputStream(streamData), 8);
+
+        assertThatThrownBy(() ->
+                // When
+                connection.skipUnknownFramesBeforeHeaders(inputStream))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(H3_FRAME_UNEXPECTED));
+    }
     //endregion
 
     //region settings parameters
