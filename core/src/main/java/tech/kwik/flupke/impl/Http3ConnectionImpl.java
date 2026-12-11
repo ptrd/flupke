@@ -532,11 +532,10 @@ public class Http3ConnectionImpl implements Http3Connection {
                 frameType != FRAME_TYPE_SETTINGS &&
                 frameType != FRAME_TYPE_PUSH_PROMISE &&
                 frameType != FRAME_TYPE_GOAWAY &&
-                frameType != FRAME_TYPE_MAX_PUSH_ID &&
-                !isReservedHttp2FrameType(frameType);
+                frameType != FRAME_TYPE_MAX_PUSH_ID;
     }
 
-    private static boolean isReservedHttp2FrameType(long frameType) {
+    protected static boolean isReservedHttp2FrameType(long frameType) {
         // https://www.rfc-editor.org/rfc/rfc9114.html#section-7.2.8
         // "Frame types that were used in HTTP/2 where there is no corresponding HTTP/3 frame have also been reserved
         //  (Section 11.2.1). These frame types MUST NOT be sent, and their receipt MUST be treated as a connection
@@ -558,7 +557,7 @@ public class Http3ConnectionImpl implements Http3Connection {
         int framesSkipped = 0;
         long bytesSkipped = 0;
         long frameType = VariableLengthIntegerUtil.peekLong(inputStream);
-        while (unknownFrameType(frameType)) {
+        while (unknownFrameType(frameType) && !isReservedHttp2FrameType(frameType)) {
             VariableLengthInteger.parseLong(inputStream);  // Consume the (peeked) frame type
             long frameLength = VariableLengthInteger.parseLong(inputStream);
             framesSkipped++;
@@ -695,7 +694,7 @@ public class Http3ConnectionImpl implements Http3Connection {
                         frameType = VariableLengthInteger.parseLong(sourceInputStream);    // will throw if eof
                         frameLength = VariableLengthInteger.parseLong(sourceInputStream);  // will throw if eof
                         if (frameType != FRAME_TYPE_DATA) {
-                            if (! unknownFrameType(frameType)) {
+                            if (! unknownFrameType(frameType) || isReservedHttp2FrameType(frameType)) {
                                 // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.4
                                 // "Once the CONNECT method has completed, only DATA frames are permitted to be sent on
                                 //  the stream. Extension frames MAY be used if specifically permitted by the definition

@@ -108,7 +108,7 @@ public class DataFramesReader extends InputStream {
             // "3. optionally, the trailer section, if present, sent as a single HEADERS frame."
             trailingHeadersFrameReceived = true;
         }
-        else if (! Http3ConnectionImpl.unknownFrameType(frameType)) {
+        else if (! Http3ConnectionImpl.unknownFrameType(frameType) || Http3ConnectionImpl.isReservedHttp2FrameType(frameType)) {
             invalidFrameSequence();
         }
         try {

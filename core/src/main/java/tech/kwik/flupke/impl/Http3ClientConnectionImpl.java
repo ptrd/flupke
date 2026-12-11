@@ -696,7 +696,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
 
         public void gotOther(Long frameType) throws ConnectionError {
-            if (! unknownFrameType(frameType)) {
+            if (! unknownFrameType(frameType) || isReservedHttp2FrameType(frameType)) {
                 invalidFrameSequence("Only header and body frames are allowed on response stream.");
             }
         }
