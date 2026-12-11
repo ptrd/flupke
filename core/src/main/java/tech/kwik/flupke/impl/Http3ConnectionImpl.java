@@ -531,7 +531,8 @@ public class Http3ConnectionImpl implements Http3Connection {
                 frameType != FRAME_TYPE_SETTINGS &&
                 frameType != FRAME_TYPE_PUSH_PROMISE &&
                 frameType != FRAME_TYPE_GOAWAY &&
-                frameType != FRAME_TYPE_MAX_PUSH_ID;
+                frameType != FRAME_TYPE_MAX_PUSH_ID &&
+                !isReservedHttp2FrameType(frameType);
     }
 
     private static boolean isReservedHttp2FrameType(long frameType) {
@@ -556,7 +557,7 @@ public class Http3ConnectionImpl implements Http3Connection {
         int framesSkipped = 0;
         long bytesSkipped = 0;
         long frameType = VariableLengthIntegerUtil.peekLong(inputStream);
-        while (unknownFrameType(frameType) && !isReservedHttp2FrameType(frameType)) {
+        while (unknownFrameType(frameType)) {
             VariableLengthInteger.parseLong(inputStream);  // Consume the (peeked) frame type
             long frameLength = VariableLengthInteger.parseLong(inputStream);
             framesSkipped++;

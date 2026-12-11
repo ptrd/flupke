@@ -182,6 +182,101 @@ public class Http3ServerConnectionImplTest {
         assertThat(bodyContent.get()).isEqualTo("bodybody");
     }
 
+    @Test
+    void trailingHeadersFrameAfterRequestBodyShouldBeIgnored() throws Exception {
+        // Given
+        AtomicReference<String> bodyContent = new AtomicReference<>();
+        HttpRequestHandler handler = (request, response) -> {
+            bodyContent.set(new String(request.body().readAllBytes()));
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "POST", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(fakeHeadersFrameData());
+        requestData.write(ByteUtils.hexToBytes("00 04 626f6479"));
+        requestData.write(fakeHeadersFrameData());
+        requestData.write(ByteUtils.hexToBytes("21 00"));
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        assertThat(bodyContent.get()).isEqualTo("body");
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @Test
+    void trailingHeadersFrameWithoutRequestBodyShouldBeIgnored() throws Exception {
+        // Given
+        AtomicReference<String> bodyContent = new AtomicReference<>();
+        HttpRequestHandler handler = (request, response) -> {
+            bodyContent.set(new String(request.body().readAllBytes()));
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "POST", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(fakeHeadersFrameData());
+        requestData.write(fakeHeadersFrameData());
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        assertThat(bodyContent.get()).isEmpty();
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "03 01 00",                    // CANCEL_PUSH
+            "04 00",                       // SETTINGS
+            "05 01 00",                    // PUSH_PROMISE
+            "07 01 00",                    // GOAWAY
+            "0d 01 00",                    // MAX_PUSH_ID
+            "02 00",                       // frame types reserved because they were used in HTTP/2
+            "06 00",
+            "08 00",
+            "09 00",
+            "01 02 fa1e 00 04 626f6479",   // DATA after the trailing HEADERS frame
+            "01 02 fa1e 01 02 fa1e"        // HEADERS after the trailing HEADERS frame
+    })
+    void frameThatIsNotAllowedInRequestBodyShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        HttpRequestHandler handler = (request, response) -> {
+            request.body().readAllBytes();
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "POST", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        ByteArrayOutputStream requestData = new ByteArrayOutputStream();
+        requestData.write(fakeHeadersFrameData());
+        requestData.write(ByteUtils.hexToBytes("00 04 626f6479"));
+        requestData.write(ByteUtils.hexToBytes(frames));
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(requestData.toByteArray()).build();
+
+        // When
+        http3Connection.handleBidirectionalStream(requestResponseStream);
+
+        // Then
+        QuicConnection quicConnection = (QuicConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        verify(quicConnection).close(Http3ConnectionImpl.H3_FRAME_UNEXPECTED, null);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "21 00",                       // reserved frame type 0x21 (N = 0) with empty payload

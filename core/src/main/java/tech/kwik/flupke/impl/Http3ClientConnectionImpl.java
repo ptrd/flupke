@@ -328,19 +328,11 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             // PushbackInputStream only buffers the unread bytes, so it's safe to use it as a temporary wrapper for the
             // input stream (as long as all unread bytes are re-read before returning from this method).
             PushbackInputStream inputStream = new PushbackInputStream(responseStream, 8);
-            long frameType = VariableLengthIntegerUtil.peekLong(inputStream);
-            // Iterate instead of recurse, as a peer can send an arbitrary number of frames before the headers frame.
-            while (frameType != FRAME_TYPE_HEADERS) {
-                VariableLengthInteger.parseLong(inputStream);  // Consume the (peeked) frame type
-                long frameLength = VariableLengthInteger.parseLong(inputStream);
-                inputStream.skip(frameLength);  // Skip: looking for the headers frame
-                if (frameType == FRAME_TYPE_DATA) {
-                    frameSequenceChecker.gotData();
-                }
-                else {
-                    frameSequenceChecker.gotOther(frameType);
-                }
-                frameType = VariableLengthIntegerUtil.peekLong(inputStream);
+            long frameType = skipUnknownFramesBeforeHeaders(inputStream);
+            if (frameType != FRAME_TYPE_HEADERS) {
+                // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+                // "Receipt of an invalid sequence of frames MUST be treated as a connection error of type H3_FRAME_UNEXPECTED."
+                throw new ConnectionError(H3_FRAME_UNEXPECTED);
             }
             HeadersFrame headersFrame = readHeadersFrame(inputStream, maxReceivedHeaderSize);
             frameSequenceChecker.gotHeader();
@@ -518,6 +510,9 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             }
         }
         else {
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1
+            // "Receipt of an invalid sequence of frames MUST be treated as a connection error of type H3_FRAME_UNEXPECTED."
+            connectionError(H3_FRAME_UNEXPECTED);
             throw new ProtocolException("Expected headers frame, got frame type " + frameType);
         }
     }
