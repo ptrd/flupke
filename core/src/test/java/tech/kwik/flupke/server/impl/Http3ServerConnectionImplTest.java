@@ -34,12 +34,7 @@ import tech.kwik.flupke.impl.HeadersFrame;
 import tech.kwik.flupke.impl.Http3ConnectionImpl;
 import tech.kwik.flupke.impl.SettingsFrame;
 import tech.kwik.flupke.server.*;
-import tech.kwik.flupke.test.ByteUtils;
-import tech.kwik.flupke.test.CapturingEncoder;
-import tech.kwik.flupke.test.FieldReader;
-import tech.kwik.flupke.test.FieldSetter;
-import tech.kwik.flupke.test.NoOpEncoderDecoderBuilder;
-import tech.kwik.flupke.test.QuicStreamBuilder;
+import tech.kwik.flupke.test.*;
 import tech.kwik.flupke.webtransport.impl.WebTransportExtensionFactory;
 import tech.kwik.qpack.Decoder;
 import tech.kwik.qpack.Encoder;
@@ -586,6 +581,34 @@ public class Http3ServerConnectionImplTest {
                 // Then
                 .isInstanceOf(ConnectionError.class)
                 .hasMessageContaining("262");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "02 00  00 04 626f6479",                // before first data frame
+            "00 02 626f  06 00  00 02 6479",        // between data frames
+            "00 04 626f6479  08 00",                // after last data frame
+            "00 04 626f6479  01 00  09 00"          // after trailing headers frame
+    })
+    void frameTypeReservedBecauseItWasUsedInHttp2InRequestBodyShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        HttpRequestHandler handler = (request, response) -> {
+            request.body().readAllBytes();
+            response.setStatus(200);
+        };
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder()
+                .withHeaders(Map.of(":method", "POST", ":scheme", "https", ":authority", "example.com", ":path", "/index.html"))
+                .withHandler(handler)
+                .buildServerConnection();
+
+        QuicStream requestResponseStream = new QuicStreamBuilder().withInputData(ByteUtils.hexToBytes(frames)).build();
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.handleHttpRequest(new HeadersFrame(":method", "POST", ":path", "/"), requestResponseStream, noOpEncoderDecoderBuilder.encoder()))
+                // Then
+                .isInstanceOfSatisfying(ConnectionError.class, error ->
+                        assertThat(error.getHttp3ErrorCode()).isEqualTo(Http3ConnectionImpl.H3_FRAME_UNEXPECTED));
     }
 
     @Test

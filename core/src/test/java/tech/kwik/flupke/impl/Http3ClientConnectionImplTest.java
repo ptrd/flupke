@@ -495,6 +495,27 @@ public class Http3ClientConnectionImplTest {
         verifyClosedWith(quicConnection, H3_FRAME_UNEXPECTED);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "01 00  02 00  00 03 4e6963",          // directly after headers frame, before first data frame
+            "01 00  00 03 4e6963  06 00",          // after last data frame
+            "01 00  08 00",                        // response without data frames
+            "01 00  00 03 4e6963  01 00  09 00"    // after trailing headers frame
+    })
+    void frameTypeReservedBecauseItWasUsedInHttp2AnywhereInResponseBodyShouldLeadToConnectionError(String frames) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes(frames));
+
+        // When
+        assertThatThrownBy(() ->
+                http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(IOException.class);
+
+        // Then
+        verifyClosedWith(quicConnection, H3_FRAME_UNEXPECTED);
+    }
+
     @Test
     public void testMissingHeaderFrame() throws Exception {
         // Given
@@ -1284,6 +1305,25 @@ public class Http3ClientConnectionImplTest {
         // Given
         Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
         mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes("00 03 616263 01 00"));
+        HttpRequest connectRequest = HttpRequest.newBuilder()
+                .uri(new URI("http://proxy.net:443"))
+                .build();
+
+        // When
+        assertThatThrownBy(() -> http3Connection.sendConnect(connectRequest))
+                .isInstanceOf(ProtocolException.class);
+
+        // Then
+        verifyClosedWith(quicConnection, H3_FRAME_UNEXPECTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "02", "06", "08", "09" })
+    public void sendConnectShouldLeadToConnectionErrorWhenFrameTypeReservedBecauseItWasUsedInHttp2PrecedesHeadersFrame(String frameType) throws Exception {
+        // Given
+        Http3ClientConnection http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        //                                                                  Frame used in HTTP/2  Headers
+        mockQuicConnectionWithStreams(http3Connection, ByteUtils.hexToBytes(frameType + " 00            01 00"));
         HttpRequest connectRequest = HttpRequest.newBuilder()
                 .uri(new URI("http://proxy.net:443"))
                 .build();
