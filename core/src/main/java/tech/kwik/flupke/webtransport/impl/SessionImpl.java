@@ -18,6 +18,7 @@
  */
 package tech.kwik.flupke.webtransport.impl;
 
+import tech.kwik.core.generic.VariableLengthInteger;
 import tech.kwik.flupke.Http3Connection;
 import tech.kwik.flupke.HttpStream;
 import tech.kwik.flupke.core.Capsule;
@@ -41,6 +42,10 @@ import static tech.kwik.flupke.webtransport.Constants.*;
 public class SessionImpl implements Session {
 
     public static final int MAX_NUMBER_RECEIVED_CAPSULES = 1024;
+
+    // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
+    // "0x00000000 corresponds to 0x52e4a40fa8db"
+    private static final long WT_APPLICATION_ERROR_FIRST = 0x52e4a40fa8dbL;
 
     private enum State {
         CREATED,
@@ -144,7 +149,8 @@ public class SessionImpl implements Session {
         HttpStream httpStream = http3Connection.createUnidirectionalStream(STREAM_TYPE_WEBTRANSPORT);
         VariableLengthIntegerUtil.write(sessionId, httpStream.getOutputStream());
         sendingStreams.add(httpStream);
-        return wrap(httpStream);
+        long headerSize = VariableLengthInteger.bytesNeeded(STREAM_TYPE_WEBTRANSPORT) + VariableLengthInteger.bytesNeeded(sessionId);
+        return wrap(httpStream, headerSize);
     }
 
     @Override
@@ -158,7 +164,8 @@ public class SessionImpl implements Session {
         VariableLengthIntegerUtil.write(sessionId, httpStream.getOutputStream());
         sendingStreams.add(httpStream);
         receivingStreams.add(httpStream);
-        return wrap(httpStream);
+        long headerSize = VariableLengthInteger.bytesNeeded(FRAME_TYPE_WEBTRANSPORT_STREAM) + VariableLengthInteger.bytesNeeded(sessionId);
+        return wrap(httpStream, headerSize);
     }
 
     private void checkState() throws IOException {
@@ -278,7 +285,8 @@ public class SessionImpl implements Session {
         if (state == State.OPEN) {
             sendingStreams.add(httpStream);
             receivingStreams.add(httpStream);
-            bidirectionalStreamReceiveHandler.accept(wrap(httpStream));
+            // The peer sent the WebTransport header of this stream, so nothing precedes the data sent by this side.
+            bidirectionalStreamReceiveHandler.accept(wrap(httpStream, 0));
         }
         else {
             // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-09.html#name-session-termination
@@ -329,7 +337,7 @@ public class SessionImpl implements Session {
         receivingStreams.forEach(stream -> stream.abortReading(WEBTRANSPORT_SESSION_GONE));
     }
 
-    private WebTransportStream wrap(HttpStream httpStream) {
+    private WebTransportStream wrap(HttpStream httpStream, long headerSize) {
         return new WebTransportStream() {
             @Override
             public OutputStream getOutputStream() {
@@ -354,6 +362,21 @@ public class SessionImpl implements Session {
             @Override
             public long getStreamId() {
                 return httpStream.getStreamId();
+            }
+
+            @Override
+            public void resetStream(long applicationErrorCode) {
+                resetStream(applicationErrorCode, 0);
+            }
+
+            @Override
+            public void resetStream(long applicationErrorCode, long applicationReliableSize) {
+                resetSendSide(httpStream, headerSize, applicationErrorCode, applicationReliableSize);
+            }
+
+            @Override
+            public void abortReading(long applicationErrorCode) {
+                abortReceiveSide(httpStream, applicationErrorCode);
             }
         };
     }
@@ -384,7 +407,78 @@ public class SessionImpl implements Session {
             public long getStreamId() {
                 return inputStream.getStreamId();
             }
+
+            @Override
+            public void resetStream(long applicationErrorCode) {
+                resetStream(applicationErrorCode, 0);
+            }
+
+            @Override
+            public void resetStream(long applicationErrorCode, long applicationReliableSize) {
+                checkApplicationErrorCode(applicationErrorCode);
+                checkApplicationReliableSize(applicationReliableSize, 0);
+                // An incoming unidirectional stream has no send side to reset.
+            }
+
+            @Override
+            public void abortReading(long applicationErrorCode) {
+                abortReceiveSide(inputStream, applicationErrorCode);
+            }
         };
+    }
+
+    private void resetSendSide(HttpStream httpStream, long headerSize, long applicationErrorCode, long applicationReliableSize) {
+        long errorCode = toHttp3ErrorCode(applicationErrorCode);
+        checkApplicationReliableSize(applicationReliableSize, headerSize);
+        resetHttpStream(httpStream, errorCode, headerSize + applicationReliableSize);
+        sendingStreams.remove(httpStream);
+    }
+
+    private static void checkApplicationReliableSize(long applicationReliableSize, long headerSize) {
+        if (applicationReliableSize < 0) {
+            throw new IllegalArgumentException("Application reliable size must not be negative");
+        }
+        if (applicationReliableSize > Long.MAX_VALUE - headerSize) {
+            throw new IllegalArgumentException("Application reliable size is too large");
+        }
+    }
+
+    private void resetHttpStream(HttpStream httpStream, long errorCode, long reliableSize) {
+        // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
+        // "To prevent this, WebTransport implementations MUST use the RESET_STREAM_AT frame [RESET-STREAM-AT] when
+        //  resetting a WebTransport data stream, with a Reliable Size set to the size of the WebTransport header on
+        //  that stream plus any offset provided by the application"
+        // RESET_STREAM_AT can only be used when the peer supports it, and with a Reliable Size of 0 it adds nothing:
+        // https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-07.html#section-5
+        // "A RESET_STREAM_AT frame with this value is logically equivalent to a RESET_STREAM frame"
+        if (reliableSize > 0 && http3Connection.canUseReliableStreamReset()) {
+            httpStream.resetStreamAt(errorCode, reliableSize);
+        }
+        else {
+            httpStream.resetStream(errorCode);
+        }
+    }
+
+    private void abortReceiveSide(HttpStream httpStream, long applicationErrorCode) {
+        httpStream.abortReading(toHttp3ErrorCode(applicationErrorCode));
+        receivingStreams.remove(httpStream);
+    }
+
+    private static long toHttp3ErrorCode(long applicationErrorCode) {
+        // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
+        // "WebTransport application errors for streams are limited to an unsigned 32-bit integer, assuming values
+        //  between 0x00000000 and 0xffffffff. WebTransport implementations MUST remap those error codes into the error
+        //  range reserved for WT_APPLICATION_ERROR, where 0x00000000 corresponds to 0x52e4a40fa8db, and 0xffffffff
+        //  corresponds to 0x52e5ac983162. Note that there are codepoints inside that range of form "0x1f * N + 0x21"
+        //  that are reserved by Section 8.1 of [HTTP3]; those have to be skipped when mapping the error codes"
+        checkApplicationErrorCode(applicationErrorCode);
+        return WT_APPLICATION_ERROR_FIRST + applicationErrorCode + applicationErrorCode / 0x1e;
+    }
+
+    private static void checkApplicationErrorCode(long applicationErrorCode) {
+        if (applicationErrorCode < 0 || applicationErrorCode > 0xffffffffL) {
+            throw new IllegalArgumentException("Application error code must be a 32-bit unsigned integer");
+        }
     }
 
     // Wraps the underlying OutputStream so closing it removes the HttpStream

@@ -273,6 +273,11 @@ public class Http3ConnectionImpl implements Http3Connection {
             public void resetStream(long errorCode) {
                 quicStream.resetStream(errorCode);
             }
+
+            @Override
+            public void resetStreamAt(long errorCode, long reliableSize) {
+                quicStream.resetStreamAt(errorCode, reliableSize);
+            }
         };
     }
 
@@ -322,6 +327,11 @@ public class Http3ConnectionImpl implements Http3Connection {
             return Optional.empty();
         }
         return Optional.ofNullable(peerSettingsParameters.get(identifier));
+    }
+
+    @Override
+    public boolean canUseReliableStreamReset() {
+        return quicConnection.canUseReliableStreamReset();
     }
 
     private boolean isReservedStreamType(long streamType) {
@@ -407,6 +417,11 @@ public class Http3ConnectionImpl implements Http3Connection {
             @Override
             public void resetStream(long errorCode) {
                 quicStream.resetStream(errorCode);
+            }
+
+            @Override
+            public void resetStreamAt(long errorCode, long reliableSize) {
+                quicStream.resetStreamAt(errorCode, reliableSize);
             }
         };
     }
@@ -760,6 +775,11 @@ public class Http3ConnectionImpl implements Http3Connection {
         @Override
         public void resetStream(long errorCode) {
             quicStream.resetStream(errorCode);
+        }
+
+        @Override
+        public void resetStreamAt(long errorCode, long reliableSize) {
+            quicStream.resetStreamAt(errorCode, reliableSize);
         }
     }
 }
