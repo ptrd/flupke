@@ -42,4 +42,21 @@ public interface HttpStream {
     void abortReading(long errorCode);
 
     void resetStream(long errorCode);
+
+    /**
+     * Resets the stream while guaranteeing delivery of the stream data up to the given reliable size, resulting in a
+     * RESET_STREAM_AT frame. Requires the peer to support the "Stream Resets with Partial Delivery" extension, see
+     * {@link Http3Connection#canUseReliableStreamReset()}.
+     *
+     * @param errorCode  the HTTP/3 error code
+     * @param reliableSize  the amount of stream data (bytes from the start of the stream) that will be delivered to the
+     *                      peer, despite the reset; must not exceed the number of bytes written to the stream
+     * @throws IllegalStateException  when the peer does not support the "Stream Resets with Partial Delivery" extension
+     * @throws IllegalArgumentException  when reliableSize is negative or exceeds the number of bytes written to the
+     *                                   stream
+     * @throws UnsupportedOperationException  when this stream does not support reliable resets
+     */
+    default void resetStreamAt(long errorCode, long reliableSize) {
+        throw new UnsupportedOperationException();
+    }
 }

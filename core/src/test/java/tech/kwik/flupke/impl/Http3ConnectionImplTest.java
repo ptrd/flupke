@@ -1017,6 +1017,69 @@ public class Http3ConnectionImplTest {
     }
     //endregion
 
+    //region reliable stream reset
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void canUseReliableStreamResetShouldBeDeterminedByQuicConnection(boolean quicConnectionCanUseReliableStreamReset) {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        when(quicConnection.canUseReliableStreamReset()).thenReturn(quicConnectionCanUseReliableStreamReset);
+
+        // When
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(quicConnection, false);
+
+        // Then
+        assertThat(connection.canUseReliableStreamReset()).isEqualTo(quicConnectionCanUseReliableStreamReset);
+    }
+
+    @Test
+    void resetStreamAtOnUnidirectionalStreamShouldResetQuicStreamAt() throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        QuicStream quicStream = mock(QuicStream.class);
+        when(quicStream.getOutputStream()).thenReturn(new ByteArrayOutputStream());
+        when(quicConnection.createStream(false)).thenReturn(quicStream);
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(quicConnection, false);
+        HttpStream unidirectionalStream = connection.createUnidirectionalStream(0x54);
+
+        // When
+        unidirectionalStream.resetStreamAt(0x52e4a40fa8dbL, 2);
+
+        // Then
+        verify(quicStream).resetStreamAt(0x52e4a40fa8dbL, 2);
+    }
+
+    @Test
+    void resetStreamAtOnBidirectionalStreamShouldResetQuicStreamAt() throws Exception {
+        // Given
+        QuicConnection quicConnection = mock(QuicConnection.class);
+        QuicStream quicStream = mock(QuicStream.class);
+        when(quicConnection.createStream(true)).thenReturn(quicStream);
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(quicConnection, false);
+        HttpStream bidirectionalStream = connection.createBidirectionalStream();
+
+        // When
+        bidirectionalStream.resetStreamAt(0x52e4a40fa8dbL, 3);
+
+        // Then
+        verify(quicStream).resetStreamAt(0x52e4a40fa8dbL, 3);
+    }
+
+    @Test
+    void resetStreamAtOnHttpStreamShouldResetQuicStreamAt() {
+        // Given
+        Http3ConnectionImpl connection = new Http3ConnectionImpl(mock(QuicConnection.class), false);
+        QuicStream quicStream = mock(QuicStream.class);
+        HttpStream httpStream = connection.new HttpStreamImpl(quicStream);
+
+        // When
+        httpStream.resetStreamAt(0x52e4a40fa8dbL, 4);
+
+        // Then
+        verify(quicStream).resetStreamAt(0x52e4a40fa8dbL, 4);
+    }
+    //endregion
+
     //region helper methods
     private HttpStream createHttpStreamWithInput(byte[] input) {
         return createHttpStreamWithInput(mock(QuicConnection.class), input);

@@ -21,6 +21,7 @@ package tech.kwik.flupke.webtransport.impl;
 import tech.kwik.flupke.Http3Client;
 import tech.kwik.flupke.Http3ClientConnection;
 import tech.kwik.flupke.HttpStream;
+import tech.kwik.flupke.impl.VariableLengthIntegerUtil;
 import tech.kwik.flupke.test.WriteableByteArrayInputStream;
 
 import java.io.ByteArrayInputStream;
@@ -48,6 +49,7 @@ public class MockHttpConnectionBuilder {
     private HttpStream unidirectionalStream;
     private HttpStream extendedConnectStream;
     private Http3ClientConnection http3connection;
+    private boolean reliableStreamResetSupported;
 
     public Http3Client buildClient() throws Exception {
         Http3ClientConnection http3connection = buildHttp3Connection();
@@ -88,6 +90,11 @@ public class MockHttpConnectionBuilder {
         return this;
     }
 
+    public MockHttpConnectionBuilder withReliableStreamReset() {
+        reliableStreamResetSupported = true;
+        return this;
+    }
+
     private Http3ClientConnection buildHttp3Connection() throws Exception {
         http3connection = mock(Http3ClientConnection.class);
         if (extendedConnectStream == null) {
@@ -104,8 +111,13 @@ public class MockHttpConnectionBuilder {
         when(connectResponse.body()).thenReturn(extendedConnectStream);
         when(connectResponse.headers()).thenReturn(HttpHeaders.of(Collections.emptyMap(), (k, v) -> true));
         when(http3connection.sendExtendedConnectAndGetResponse(any(HttpRequest.class), anyString(), anyString(), any(Duration.class))).thenReturn(connectResponse);
-        when(http3connection.createUnidirectionalStream(anyLong())).thenReturn(unidirectionalStream);
+        when(http3connection.createUnidirectionalStream(anyLong())).thenAnswer(invocation -> {
+            // Like Http3ConnectionImpl, send the stream type before returning the stream.
+            VariableLengthIntegerUtil.write(invocation.getArgument(0, Long.class), unidirectionalStream.getOutputStream());
+            return unidirectionalStream;
+        });
         when(http3connection.createBidirectionalStream()).thenReturn(bidirectionalStream);
+        when(http3connection.canUseReliableStreamReset()).thenReturn(reliableStreamResetSupported);
         return http3connection;
     }
 
