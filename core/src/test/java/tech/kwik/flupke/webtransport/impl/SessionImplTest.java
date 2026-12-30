@@ -20,6 +20,8 @@ package tech.kwik.flupke.webtransport.impl;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tech.kwik.flupke.Http3Client;
 import tech.kwik.flupke.Http3ClientConnection;
@@ -106,8 +108,9 @@ class SessionImplTest {
         wtUnidirectionalStream.getOutputStream().write("Hi".getBytes());
 
         // Then
-        assertThat(output.toByteArray()[0]).isEqualTo((byte) 0x04);
-        assertThat(output.toByteArray()[1]).isEqualTo("H".getBytes(StandardCharsets.UTF_8)[0]);
+        // The session id follows the stream type 0x54, which encoded as variable length integer is 0x4054
+        assertThat(output.toByteArray()[2]).isEqualTo((byte) 0x04);
+        assertThat(output.toByteArray()[3]).isEqualTo("H".getBytes(StandardCharsets.UTF_8)[0]);
     }
 
     @Test
@@ -952,6 +955,371 @@ class SessionImplTest {
 
         // Then
         assertThat(datagramHandlersOf(http3Connection).containsKey(4L)).isFalse();
+    }
+
+    @Test
+    void resetStreamShouldMapApplicationErrorCodeIntoWebTransportApplicationErrorRange() throws Exception {
+        // Given
+        HttpStream firstHttpStream = mockHttpStream();
+        HttpStream secondHttpStream = mockHttpStream();
+        HttpStream thirdHttpStream = mockHttpStream();
+        HttpStream fourthHttpStream = mockHttpStream();
+        Http3Client client = builder.buildClient();
+        Session session = createSessionWith(client);
+        when(builder.getHttp3connection().createBidirectionalStream()).thenReturn(firstHttpStream, secondHttpStream, thirdHttpStream, fourthHttpStream);
+
+        // When
+        session.createBidirectionalStream().resetStream(0x00000000L);
+        session.createBidirectionalStream().resetStream(0x0000001dL);
+        session.createBidirectionalStream().resetStream(0x0000001eL);
+        session.createBidirectionalStream().resetStream(0xffffffffL);
+
+        // Then
+        // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
+        // "WebTransport implementations MUST remap those error codes into the error range reserved for
+        //  WT_APPLICATION_ERROR, where 0x00000000 corresponds to 0x52e4a40fa8db, and 0xffffffff corresponds to
+        //  0x52e5ac983162. Note that there are codepoints inside that range of form "0x1f * N + 0x21" that are reserved
+        //  by Section 8.1 of [HTTP3]; those have to be skipped when mapping the error codes"
+        verify(firstHttpStream).resetStream(0x52e4a40fa8dbL);
+        verify(secondHttpStream).resetStream(0x52e4a40fa8f8L);
+        verify(thirdHttpStream).resetStream(0x52e4a40fa8faL);  // 0x52e4a40fa8f9 is reserved
+        verify(fourthHttpStream).resetStream(0x52e5ac983162L);
+    }
+
+    @Test
+    void abortReadingShouldMapApplicationErrorCodeIntoWebTransportApplicationErrorRange() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream bidirectionalStream = session.createBidirectionalStream();
+
+        // When
+        bidirectionalStream.abortReading(0xffffffffL);
+
+        // Then
+        verify(httpStream).abortReading(0x52e5ac983162L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { -1, 0x100000000L })
+    void applicationErrorCodeThatIsNotAnUnsigned32BitIntegerShouldBeRefused(long applicationErrorCode) throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream bidirectionalStream = session.createBidirectionalStream();
+        bidirectionalStream.getOutputStream().write("anything".getBytes());
+
+        // When
+        assertThatThrownBy(() -> bidirectionalStream.resetStream(applicationErrorCode))
+                // Then
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> bidirectionalStream.resetStream(applicationErrorCode, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> bidirectionalStream.abortReading(applicationErrorCode))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+        verify(httpStream, never()).abortReading(anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { 4, 64 })
+    void resettingUnidirectionalStreamShouldDeliverStreamHeaderReliablyWhenPeerSupportsReliableStreamReset(long sessionId) throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        when(builder.getExtendedConnectStream().getStreamId()).thenReturn(sessionId);
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        int headerSize = bytesWrittenTo(httpStream);
+        unidirectionalStream.getOutputStream().write("anything".getBytes());
+
+        // When
+        unidirectionalStream.resetStream(1);
+
+        // Then
+        // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
+        // "To prevent this, WebTransport implementations MUST use the RESET_STREAM_AT frame [RESET-STREAM-AT] when
+        //  resetting a WebTransport data stream, with a Reliable Size set to the size of the WebTransport header on that
+        //  stream plus any offset provided by the application"
+        assertThat(headerSize).isEqualTo(sessionId < 64 ? 3 : 4);
+        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize);
+        verify(httpStream, never()).resetStream(anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { 4, 64 })
+    void resettingBidirectionalStreamShouldDeliverStreamHeaderReliablyWhenPeerSupportsReliableStreamReset(long sessionId) throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        when(builder.getExtendedConnectStream().getStreamId()).thenReturn(sessionId);
+        Session session = createSessionWith(client);
+        WebTransportStream bidirectionalStream = session.createBidirectionalStream();
+        int headerSize = bytesWrittenTo(httpStream);
+        bidirectionalStream.getOutputStream().write("anything".getBytes());
+
+        // When
+        bidirectionalStream.resetStream(1);
+
+        // Then
+        assertThat(headerSize).isEqualTo(sessionId < 64 ? 3 : 4);
+        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize);
+        verify(httpStream, never()).resetStream(anyLong());
+    }
+
+    @Test
+    void applicationReliableSizeShouldBeAddedToStreamHeader() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        int headerSize = bytesWrittenTo(httpStream);
+        unidirectionalStream.getOutputStream().write("0123456789".getBytes());
+
+        // When
+        unidirectionalStream.resetStream(1, 6);
+
+        // Then
+        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize + 6);
+    }
+
+    @Test
+    void negativeApplicationReliableSizeShouldBeRefused() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        unidirectionalStream.getOutputStream().write("anything".getBytes());
+
+        // When
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, -1))
+                // Then
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+    }
+
+    @Test
+    void resettingStreamShouldUseResetStreamWhenPeerDoesNotSupportReliableStreamReset() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        unidirectionalStream.getOutputStream().write("0123456789".getBytes());
+
+        // When
+        unidirectionalStream.resetStream(1, 6);
+
+        // Then
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+    }
+
+    @Test
+    void resettingPeerInitiatedBidirectionalStreamShouldUseResetStreamAsItCarriesNoStreamHeader() throws Exception {
+        // Given
+        Http3Client client = builder
+                .withReliableStreamReset()
+                .buildClient();
+        AtomicReference<WebTransportStream> peerInitiatedStream = new AtomicReference<>();
+        SessionImpl session = (SessionImpl) createSessionWith(client, s -> {}, peerInitiatedStream::set);
+        HttpStream httpStream = httpStreamWith(new ByteArrayInputStream(new byte[0]));
+        session.handleBidirectionalStream(httpStream);
+
+        // When
+        peerInitiatedStream.get().resetStream(1);
+
+        // Then
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+    }
+
+    @Test
+    void resettingPeerInitiatedBidirectionalStreamShouldDeliverApplicationReliableSizeReliably() throws Exception {
+        // Given
+        Http3Client client = builder
+                .withReliableStreamReset()
+                .buildClient();
+        AtomicReference<WebTransportStream> peerInitiatedStream = new AtomicReference<>();
+        SessionImpl session = (SessionImpl) createSessionWith(client, s -> {}, peerInitiatedStream::set);
+        HttpStream httpStream = httpStreamWith(new ByteArrayInputStream(new byte[0]));
+        session.handleBidirectionalStream(httpStream);
+
+        // When
+        peerInitiatedStream.get().resetStream(1, 6);
+
+        // Then
+        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, 6);
+    }
+
+    @Test
+    void whenStreamIsResetItIsNotRetainedBySession() throws Exception {
+        // Given
+        Http3Client client = builder.buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        assertThat(sendingStreamsOf(session).size()).isEqualTo(1);
+
+        // When
+        unidirectionalStream.resetStream(1);
+
+        // Then
+        assertThat(sendingStreamsOf(session).size()).isEqualTo(0);
+    }
+
+    @Test
+    void whenReadingIsAbortedStreamIsNotRetainedBySession() throws Exception {
+        // Given
+        Http3Client client = builder.buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream bidirectionalStream = session.createBidirectionalStream();
+        assertThat(receivingStreamsOf(session).size()).isEqualTo(1);
+
+        // When
+        bidirectionalStream.abortReading(1);
+
+        // Then
+        assertThat(receivingStreamsOf(session).size()).isEqualTo(0);
+        // And the send side is still retained, as it has not been closed or reset
+        assertThat(sendingStreamsOf(session).size()).isEqualTo(1);
+    }
+
+    @Test
+    void abortingReadingOfPeerInitiatedUnidirectionalStreamShouldAbortItAndNotRetainIt() throws Exception {
+        // Given
+        Http3Client client = builder.buildClient();
+        AtomicReference<WebTransportStream> peerInitiatedStream = new AtomicReference<>();
+        SessionImpl session = (SessionImpl) createSessionWith(client, peerInitiatedStream::set, s -> {});
+        HttpStream httpStream = unidirectionalHttpStreamWith(new ByteArrayInputStream(new byte[0]));
+        session.handleUnidirectionalStream(httpStream);
+        assertThat(receivingStreamsOf(session).size()).isEqualTo(1);
+
+        // When
+        peerInitiatedStream.get().abortReading(1);
+
+        // Then
+        verify(httpStream).abortReading(0x52e4a40fa8dcL);
+        assertThat(receivingStreamsOf(session).size()).isEqualTo(0);
+    }
+
+    @Test
+    void resettingPeerInitiatedUnidirectionalStreamShouldDoNothing() throws Exception {
+        // Given
+        Http3Client client = builder
+                .withReliableStreamReset()
+                .buildClient();
+        AtomicReference<WebTransportStream> peerInitiatedStream = new AtomicReference<>();
+        SessionImpl session = (SessionImpl) createSessionWith(client, peerInitiatedStream::set, s -> {});
+        HttpStream httpStream = unidirectionalHttpStreamWith(new ByteArrayInputStream(new byte[0]));
+        session.handleUnidirectionalStream(httpStream);
+
+        // When
+        peerInitiatedStream.get().resetStream(1);
+        peerInitiatedStream.get().resetStream(1, 6);
+
+        // Then
+        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+        assertThat(receivingStreamsOf(session).size()).isEqualTo(1);
+    }
+
+    @Test
+    void resettingPeerInitiatedUnidirectionalStreamWithInvalidArgumentsShouldBeRefused() throws Exception {
+        // Given
+        Http3Client client = builder.buildClient();
+        AtomicReference<WebTransportStream> peerInitiatedStream = new AtomicReference<>();
+        SessionImpl session = (SessionImpl) createSessionWith(client, peerInitiatedStream::set, s -> {});
+        session.handleUnidirectionalStream(unidirectionalHttpStreamWith(new ByteArrayInputStream(new byte[0])));
+        WebTransportStream unidirectionalStream = peerInitiatedStream.get();
+
+        // When
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(-1))
+                // Then
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(0x100000000L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(0x100000000L, 0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, -1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void applicationReliableSizeThatOverflowsWhenAddedToStreamHeaderShouldBeRefused() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        int headerSize = bytesWrittenTo(httpStream);
+
+        // When
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, Long.MAX_VALUE))
+                // Then
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
+
+        // And the largest size that does not overflow is left to the stream to check
+        unidirectionalStream.resetStream(1, Long.MAX_VALUE - headerSize);
+        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, Long.MAX_VALUE);
+    }
+
+    @Test
+    void whenResettingStreamIsRefusedItIsStillRetainedBySession() throws Exception {
+        // Given
+        HttpStream httpStream = mockHttpStream();
+        doThrow(new IllegalArgumentException("reliable size cannot exceed the number of bytes written to the stream"))
+                .when(httpStream).resetStreamAt(anyLong(), anyLong());
+        Http3Client client = builder
+                .with(httpStream)
+                .withReliableStreamReset()
+                .buildClient();
+        Session session = createSessionWith(client);
+        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
+        unidirectionalStream.getOutputStream().write("anything".getBytes());
+
+        // When
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, 1000))
+                // Then
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(sendingStreamsOf(session).contains(httpStream)).isTrue();
+
+        // And it is still reset when the session is closed
+        session.close();
+        verify(httpStream).resetStream(WEBTRANSPORT_SESSION_GONE);
+    }
+
+    private static int bytesWrittenTo(HttpStream httpStream) {
+        return ((ByteArrayOutputStream) httpStream.getOutputStream()).size();
     }
 
     private SessionImpl createSessionOn(Http3ConnectionImpl http3Connection, long sessionId, InputStream connectStreamInput) {

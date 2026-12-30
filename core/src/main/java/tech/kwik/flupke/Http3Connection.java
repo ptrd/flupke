@@ -100,4 +100,16 @@ public interface Http3Connection {
      * Note that this method must be called after the peer's SETTINGS frame has been received.
      */
     Optional<Long> getPeerSettingsParameter(long identifier);
+
+    /**
+     * Returns whether streams on this connection can be reset with a partial delivery guarantee, see
+     * {@link HttpStream#resetStreamAt(long, long)}. This requires the peer to support the "Stream Resets with Partial
+     * Delivery" extension (https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-07.html), which is
+     * known once the connection is established.
+     *
+     * @return  true when the peer has advertised support for receiving RESET_STREAM_AT frames
+     */
+    default boolean canUseReliableStreamReset() {
+        return false;
+    }
 }
