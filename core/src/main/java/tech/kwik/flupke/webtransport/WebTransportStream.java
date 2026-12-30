@@ -70,7 +70,7 @@ public interface WebTransportStream {
      * Aborts the send side of this stream; equivalent to {@link #resetStream(long, long)} with an application reliable
      * size of 0.
      * https://www.ietf.org/archive/id/draft-ietf-webtrans-overview-14.html#section-4.3
-     * "abort send side  Sends a signal to the peer that the write side of the stream has been aborted, including an
+     * "abort send side - Sends a signal to the peer that the write side of the stream has been aborted, including an
      *  offset in the stream that is reliably delivered. (...) If omitted, the offset is 0."
      *
      * @param applicationErrorCode  the application error code, an unsigned 32-bit integer
@@ -85,7 +85,7 @@ public interface WebTransportStream {
      * Aborts the send side of this stream, while guaranteeing delivery of the given number of bytes the application
      * wrote to the stream.
      * https://www.ietf.org/archive/id/draft-ietf-webtrans-overview-14.html#section-4.3
-     * "abort send side  Sends a signal to the peer that the write side of the stream has been aborted, including an
+     * "abort send side - Sends a signal to the peer that the write side of the stream has been aborted, including an
      *  offset in the stream that is reliably delivered. Discards the send buffer after that offset; if possible, no
      *  currently outstanding data after the provided send offset is transmitted or retransmitted. If omitted, the
      *  offset is 0. An unsigned 32-bit error code can be supplied as a part of the signal to the peer; if omitted, the
@@ -93,7 +93,7 @@ public interface WebTransportStream {
      * The application error code is mapped into the range of HTTP/3 error codes reserved for WT_APPLICATION_ERROR. When
      * the peer supports reliable stream resets, the stream is reset with a RESET_STREAM_AT frame whose reliable size is
      * the size of the WebTransport stream header plus the given application reliable size. Otherwise, or when that sum
-     * is 0, the stream is reset with a RESET_STREAM frame, which guarantees the delivery of no data at all.
+     * is 0, the stream is reset with a RESET_STREAM frame, which does not guarantee delivery of data at all.
      * For an incoming unidirectional stream, which has no send side, this method checks its arguments and does nothing
      * else.
      *
@@ -113,7 +113,7 @@ public interface WebTransportStream {
     /**
      * Aborts the receive side of this stream, possibly resulting in a STOP_SENDING frame.
      * https://www.ietf.org/archive/id/draft-ietf-webtrans-overview-14.html#section-4.3
-     * "abort receive side  Sends a signal to the peer that the read side of the stream has been aborted. Discards the
+     * "abort receive side - Sends a signal to the peer that the read side of the stream has been aborted. Discards the
      *  receive buffer; the peer SHOULD abort the corresponding send side in response (similar to Section 3.5 of
      *  [RFC9000]). An unsigned 32-bit error code can be supplied as a part of the signal to the peer."
      * The application error code is mapped into the range of HTTP/3 error codes reserved for WT_APPLICATION_ERROR.

@@ -481,13 +481,15 @@ public class SessionImpl implements Session {
         }
     }
 
-    // Wraps the underlying OutputStream so closing it removes the HttpStream
-    // from {@link #sendingStreams}. Without this, every stream we create stays
-    // referenced for the session's lifetime — even after the user has called
-    // close() and Kwik's StreamManager has removed it — because {@code
-    // sendingStreams} (used by {@link #resetSenders} on session termination)
-    // never shrinks when streams close normally. That retention propagates to
-    // the underlying QuicStreamImpl + SendBuffer + RetransmitBuffer instances.
+    /**
+     * Wraps the underlying OutputStream so closing it removes the HttpStream from {@link #sendingStreams}. Without this,
+     * every stream we create stays referenced for the session's lifetime — even after the user has called close() and
+     * Kwik's StreamManager has removed it — because {@code sendingStreams} (used by {@link #resetSenders} on session
+     * termination) never shrinks when streams close normally. That retention propagates to the underlying Kwik
+     * implementation.
+     * @param httpStream
+     * @return
+     */
     private OutputStream wrapSendStream(HttpStream httpStream) {
         return new FilterOutputStream(httpStream.getOutputStream()) {
             private boolean removed = false;
@@ -512,10 +514,13 @@ public class SessionImpl implements Session {
         };
     }
 
-    // Wraps the underlying InputStream so EOF or close() removes the HttpStream
-    // from {@link #receivingStreams}. Mirrors {@link #wrapSendStream} for the
-    // receive direction so peer-initiated streams (unidirectional or
-    // bidirectional) don't pin the underlying QuicStream after the peer FINs.
+    /**
+     * Wraps the underlying InputStream so EOF or close() removes the HttpStream from {@link #receivingStreams}. Mirrors
+     * {@link #wrapSendStream} for the receive direction so peer-initiated streams (unidirectional or bidirectional)
+     * don't pin the underlying QuicStream after the peer FINs.
+     * @param httpStream
+     * @return
+     */
     private InputStream wrapReceiveStream(HttpStream httpStream) {
         return new FilterInputStream(httpStream.getInputStream()) {
             private boolean removed = false;
