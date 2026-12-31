@@ -293,7 +293,13 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
         Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
         http3Connection.connect();
         lastUsedHttp3Connection = http3Connection;
-        return http3Connection.sendExtendedConnect(request, protocol, scheme, Duration.ofSeconds(10));
+        HttpResponse<HttpStream> connectResponse = http3Connection.sendExtendedConnectAndGetResponse(request, protocol, scheme, Duration.ofSeconds(10));
+        if (connectResponse.statusCode() == 200) {
+            return connectResponse.body();
+        }
+        else {
+            return null;
+        }
     }
 
     /**
