@@ -56,8 +56,8 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
     private final X509TrustManager trustManager;
     private final X509ExtendedKeyManager keyManager;
     private final Logger logger;
-    private Http3ClientConnection http3Connection;
     protected Http3ConnectionFactory http3ConnectionFactory;
+    private volatile Http3ClientConnection lastUsedHttp3Connection;
     private final ExecutorService executorService;
     private boolean enableDatagram;
     private boolean enableReliableStreamReset;
@@ -187,8 +187,9 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
 
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException {
-        http3Connection = http3ConnectionFactory.getConnection(request);
+        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
         http3Connection.connect();
+        lastUsedHttp3Connection = http3Connection;
         return http3Connection.send(request, responseBodyHandler);
     }
 
@@ -197,8 +198,9 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
         CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
         executorService.submit(() -> {
             try {
-                http3Connection = http3ConnectionFactory.getConnection(request);
+                Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
                 http3Connection.connect();
+                lastUsedHttp3Connection = http3Connection;
                 http3Connection.sendAsync(request, responseBodyHandler, response);
             }
             catch (Exception e) {
@@ -226,8 +228,9 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
      * @throws HttpError
      */
     public HttpStream sendConnect(HttpRequest request) throws IOException, HttpError {
-        http3Connection = http3ConnectionFactory.getConnection(request);
+        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
         http3Connection.connect();
+        lastUsedHttp3Connection = http3Connection;
         return http3Connection.sendConnect(request);
     }
 
@@ -244,8 +247,9 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
      * @throws InterruptedException
      */
     public HttpStream sendExtendedConnect(HttpRequest request, String protocol, String scheme) throws IOException, HttpError, InterruptedException {
-        http3Connection = http3ConnectionFactory.getConnection(request);
+        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
         http3Connection.connect();
+        lastUsedHttp3Connection = http3Connection;
         return http3Connection.sendExtendedConnect(request, protocol, scheme, Duration.ofSeconds(10));
     }
 
@@ -262,8 +266,9 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
     }
 
     public Statistics getConnectionStatistics() {
-        if (http3Connection != null) {
-            return http3Connection.getConnectionStats();
+        Http3ClientConnection connection = lastUsedHttp3Connection;
+        if (connection != null) {
+            return connection.getConnectionStats();
         }
         else {
             return null;
