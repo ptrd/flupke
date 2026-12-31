@@ -4,8 +4,8 @@ plugins {
 
 
 dependencies {
-    implementation group: 'tech.kwik', name: 'kwik', version: '0.12.5'
-    implementation group: 'tech.kwik', name: 'qpack', version: '2.1'
+    implementation(libs.kwik)
+    implementation(libs.qpack)
 }
 
 task includeVersion {

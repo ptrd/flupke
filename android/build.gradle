@@ -14,8 +14,8 @@ repositories {
 
 dependencies {
 
-    implementation group: 'tech.kwik', name: 'kwik', version: '0.12.3'
-    implementation group: 'tech.kwik', name: 'qpack', version: '2.1'
+    implementation(libs.kwik)
+    implementation(libs.qpack)
 
     def junitVersion = "5.10.0"
     testImplementation("org.junit.jupiter:junit-jupiter-api:$junitVersion")

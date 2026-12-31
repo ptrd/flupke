@@ -1,1 +1,10 @@
 rootProject.name = 'flupke-android'
+
+dependencyResolutionManagement {
+    versionCatalogs {
+        // Share the dependency versions with the main build (which compiles the same sources).
+        libs {
+            from(files("../gradle/libs.versions.toml"))
+        }
+    }
+}

@@ -4,7 +4,7 @@ plugins {
 
 dependencies {
     implementation(project(':flupke'))
-    implementation group: 'tech.kwik', name: 'kwik', version: '0.10.4'
+    implementation(libs.kwik)
 }
 
 mavenPublishing {

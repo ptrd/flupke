@@ -1,0 +1,7 @@
+[versions]
+kwik = "0.13"
+qpack = "2.1"
+
+[libraries]
+kwik = { module = "tech.kwik:kwik", version.ref = "kwik" }
+qpack = { module = "tech.kwik:qpack", version.ref = "qpack" }
