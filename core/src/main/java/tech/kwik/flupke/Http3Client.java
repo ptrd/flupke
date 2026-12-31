@@ -56,16 +56,58 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
     private final X509TrustManager trustManager;
     private final X509ExtendedKeyManager keyManager;
     private final Logger logger;
-    protected Http3ConnectionFactory http3ConnectionFactory;
+    private final Http3ConnectionFactory http3ConnectionFactory;
     private volatile Http3ClientConnection lastUsedHttp3Connection;
     private final ExecutorService executorService;
-    private boolean enableDatagram;
-    private boolean enableReliableStreamReset;
+    private final boolean enableDatagram;
+    private final boolean enableReliableStreamReset;
 
+    /**
+     * Creates a client that uses the default connection factory, which creates (and reuses) a QUIC connection per
+     * server. Normally invoked by {@link Http3ClientBuilder}; use {@link #newBuilder()} to create a client.
+     * @param connectTimeout  the timeout for setting up a QUIC connection, or null for the default
+     * @param receiveBufferSize  the receive buffer size used for (bidirectional) request streams, or null for the default
+     * @param disableCertificateCheck  whether to skip validation of the server certificate (insecure, for testing only)
+     * @param enableDatagram  whether to enable the HTTP/3 datagram extension (RFC 9297)
+     * @param enableReliableStreamReset  whether to enable the QUIC reliable stream reset extension
+     * @param maxAdditionalPeerInitiatedUnidirectionalStreams  the number of server-initiated unidirectional streams
+     *                                                         allowed in addition to the ones HTTP/3 itself requires
+     * @param maxAdditionalPeerInitiatedBidirectionalStreams  the number of server-initiated bidirectional streams allowed
+     * @param inetAddress  the local address to bind to, or null for the wildcard address
+     * @param trustManager  the trust manager for validating server certificates, or null for the default
+     * @param keyManager  the key manager providing the client certificate, or null when no client certificate is used
+     * @param logger  the logger to use, or null for no logging
+     */
     Http3Client(Duration connectTimeout, Long receiveBufferSize, boolean disableCertificateCheck, boolean enableDatagram,
                 boolean enableReliableStreamReset,
                 int maxAdditionalPeerInitiatedUnidirectionalStreams, int maxAdditionalPeerInitiatedBidirectionalStreams,
                 InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger) {
+        this(connectTimeout, receiveBufferSize, disableCertificateCheck, enableDatagram, enableReliableStreamReset,
+                maxAdditionalPeerInitiatedUnidirectionalStreams, maxAdditionalPeerInitiatedBidirectionalStreams,
+                inetAddress, trustManager, keyManager, logger, null);
+    }
+
+    /**
+     * Constructor for subclasses that want to use a custom connection factory.
+     * @param connectTimeout  the timeout for setting up a QUIC connection, or null for the default
+     * @param receiveBufferSize  the receive buffer size used for (bidirectional) request streams, or null for the default
+     * @param disableCertificateCheck  whether to skip validation of the server certificate (insecure, for testing only)
+     * @param enableDatagram  whether to enable the HTTP/3 datagram extension (RFC 9297)
+     * @param enableReliableStreamReset  whether to enable the QUIC reliable stream reset extension
+     * @param maxAdditionalPeerInitiatedUnidirectionalStreams  the number of server-initiated unidirectional streams
+     *                                                         allowed in addition to the ones HTTP/3 itself requires
+     * @param maxAdditionalPeerInitiatedBidirectionalStreams  the number of server-initiated bidirectional streams allowed
+     * @param inetAddress  the local address to bind to, or null for the wildcard address
+     * @param trustManager  the trust manager for validating server certificates, or null for the default
+     * @param keyManager  the key manager providing the client certificate, or null when no client certificate is used
+     * @param logger  the logger to use, or null for no logging
+     * @param http3ConnectionFactory  the connection factory to use, or null for the default one
+     */
+    protected Http3Client(Duration connectTimeout, Long receiveBufferSize, boolean disableCertificateCheck, boolean enableDatagram,
+                          boolean enableReliableStreamReset,
+                          int maxAdditionalPeerInitiatedUnidirectionalStreams, int maxAdditionalPeerInitiatedBidirectionalStreams,
+                          InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger,
+                          Http3ConnectionFactory http3ConnectionFactory) {
         this.connectTimeout = connectTimeout;
         this.receiveBufferSize = receiveBufferSize;
         this.disableCertificateCheck = disableCertificateCheck;
@@ -78,7 +120,8 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
         this.logger = logger;
 
         executorService = Executors.newCachedThreadPool(new DaemonThreadFactory("http3"));
-        this.http3ConnectionFactory = new Http3ConnectionFactory(this, enableDatagram, enableReliableStreamReset, executorService);
+        this.http3ConnectionFactory = http3ConnectionFactory != null? http3ConnectionFactory:
+                new Http3ConnectionFactory(this, enableDatagram, enableReliableStreamReset, executorService);
         this.datagramSocketFactory = new InterfaceBoundDatagramSocketFactory(inetAddress);
     }
 
