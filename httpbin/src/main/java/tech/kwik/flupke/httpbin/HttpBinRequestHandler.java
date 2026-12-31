@@ -39,6 +39,8 @@ import java.util.regex.Pattern;
 
 public class HttpBinRequestHandler implements HttpRequestHandler {
 
+    private static final int MAX_DELAY_IN_SEC = 60;
+
     private final Map<RequestKey, BiConsumer<HttpServerRequest, HttpServerResponse>> handlers = new LinkedHashMap<>();
 
     public HttpBinRequestHandler() {
@@ -47,6 +49,7 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         handlers.put(new RequestKey("POST", "/response-headers", "headers specified by json body"), this::postHeadersRequest);
         handlers.put(new RequestKey("POST", "/md5", "md5 hash of request body"), this::postForMd5);
         handlers.put(new RequestKey("GET", "/bytes", "/bytes/{n}: return n bytes"), this::getBytes);
+        handlers.put(new RequestKey("GET", "/delay", "/delay/{n}: delay response for n seconds"), this::delay);
     }
 
     @Override
@@ -198,6 +201,28 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         }
         else {
             httpServerResponse.setStatus(400);
+        }
+    }
+
+    private void delay(HttpServerRequest httpServerRequest, HttpServerResponse httpServerResponse) {
+        String path = httpServerRequest.path();
+        Matcher m = Pattern.compile("/delay/(\\d+)").matcher(path);
+        int secondsDelay = 10;
+        if (m.matches()) {
+            String number = m.group(1);
+            secondsDelay = Integer.min(Integer.parseInt(number), MAX_DELAY_IN_SEC);
+        }
+        try {
+            Thread.sleep(secondsDelay * 1000);
+            httpServerResponse.setStatus(200);
+            OutputStreamWriter writer = new OutputStreamWriter(httpServerResponse.getOutputStream());
+            writer.write("OK\nResponse delayed for " + secondsDelay + " seconds.");
+            writer.flush();
+        }
+        catch (InterruptedException e) {
+        }
+        catch (IOException e) {
+            httpServerResponse.setStatus(500);
         }
     }
 
