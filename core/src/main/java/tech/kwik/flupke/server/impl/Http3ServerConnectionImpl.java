@@ -101,6 +101,7 @@ public class Http3ServerConnectionImpl extends Http3ConnectionImpl implements Ht
             catch (Exception e) {
                 try {
                     quicStream.abortReading(H3_INTERNAL_ERROR);
+                    quicStream.resetStream(H3_INTERNAL_ERROR);
                 }
                 catch (Exception e2) {
                 }

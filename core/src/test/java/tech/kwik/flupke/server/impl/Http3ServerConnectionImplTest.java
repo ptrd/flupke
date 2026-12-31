@@ -1335,6 +1335,23 @@ public class Http3ServerConnectionImplTest {
     }
     //endregion
 
+    //region error handling
+    @Test
+    void whenHandlingIncomingStreamFailsUnexpectedlyStreamShouldBeAbortedInBothDirections() throws Exception {
+        // Given
+        Http3ServerConnectionImpl http3Connection = new HttpConnectionBuilder().buildServerConnection();
+        http3Connection.registerBidirectionalStreamHandler(0x3e, stream -> { throw new IllegalStateException("bug in handler"); });
+        QuicStream quicStream = new QuicStreamBuilder().withInputData(new byte[] { 0x3e, (byte) 0xca, (byte) 0xfe }).build();
+
+        // When
+        http3Connection.acceptPeerInitiatedStream(quicStream);
+
+        // Then
+        verify(quicStream, timeout(1000)).abortReading(Http3ConnectionImpl.H3_INTERNAL_ERROR);
+        verify(quicStream, timeout(1000)).resetStream(Http3ConnectionImpl.H3_INTERNAL_ERROR);
+    }
+    //endregion
+
     //region helper methods
     private byte[] fakeHeadersFrameData() {
         return new byte[] {
