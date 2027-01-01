@@ -139,4 +139,20 @@ public class Http3ClientTest {
         FieldSetter.setField(httpClient, Http3Client.class.getDeclaredField("http3ConnectionFactory"), http3ConnectionFactory);
         return http3Connection;
     }
+
+    @Test
+    public void newClientIsNotTerminated() {
+        Http3Client httpClient = (Http3Client) Http3Client.newHttpClient();
+
+        assertThat(httpClient.isTerminated()).isFalse();
+    }
+
+    @Test
+    public void closedClientIsTerminated() {
+        Http3Client httpClient = (Http3Client) Http3Client.newHttpClient();
+
+        httpClient.close();
+
+        assertThat(httpClient.isTerminated()).isTrue();
+    }
 }

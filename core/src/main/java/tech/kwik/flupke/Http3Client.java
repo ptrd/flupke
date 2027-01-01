@@ -222,7 +222,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @SuppressWarnings("Since15")
     public boolean isTerminated() {
-        return false;
+        return http3ConnectionFactory.isTerminated();
     }
 
     @SuppressWarnings("Since15")

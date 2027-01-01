@@ -292,6 +292,21 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
+    /**
+     * Returns whether shutdown has been called and all requests that were in progress have completed; does not block
+     * (other than to acquire the lock). See {@link #awaitTermination(Duration)} for when a request is completed.
+     * @return true if shutdown has been called and all requests have completed
+     */
+    public boolean isTerminated() {
+        operationCountLock.lock();
+        try {
+            return operationCount == 0 && shuttingDown;
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
     private static QuicConnection createQuicConnection(String host, int port, Duration connectTimeout, Http3ConnectionSettings connectionSettings, DatagramSocketFactory datagramSocketFactory, boolean enableQuicDatagram, boolean enableReliableStreamReset, Logger logger) throws SocketException, UnknownHostException {
         QuicClientConnection.Builder builder = QuicClientConnection.newBuilder();
         try {

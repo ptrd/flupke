@@ -110,5 +110,11 @@ public interface Http3ClientConnection extends Http3Connection {
 
     boolean awaitTermination(Duration duration) throws InterruptedException;
 
+    /**
+     * Returns whether this connection has terminated, i.e. shutdown has been called and all requests have completed.
+     * @return true if shutdown has been called and all requests have completed
+     */
+    boolean isTerminated();
+
     Statistics getConnectionStats();
 }

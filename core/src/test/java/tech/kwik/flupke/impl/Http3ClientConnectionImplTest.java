@@ -2556,4 +2556,48 @@ public class Http3ClientConnectionImplTest {
         }
     }
     //endregion
+
+    @Test
+    void isTerminatedWithoutShutdownShouldReturnFalse() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+
+        // Then
+        assertThat(http3Connection.isTerminated()).isFalse();
+    }
+
+    @Test
+    void isTerminatedAfterShutdownWithoutRequestsShouldReturnTrue() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+
+        // When
+        http3Connection.shutdown();
+
+        // Then
+        assertThat(http3Connection.isTerminated()).isTrue();
+    }
+
+    @Test
+    void isTerminatedShouldReturnFalseUntilInProgressSendCompletes() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdown();
+
+        // Then
+        assertThat(http3Connection.isTerminated()).isFalse();
+
+        // And When
+        responseStream.release();
+        response.get(5, TimeUnit.SECONDS);
+
+        // Then
+        assertThat(http3Connection.awaitTermination(Duration.ofSeconds(5))).isTrue();
+        assertThat(http3Connection.isTerminated()).isTrue();
+    }
 }

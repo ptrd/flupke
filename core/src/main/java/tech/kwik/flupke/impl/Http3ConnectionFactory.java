@@ -159,6 +159,14 @@ public class Http3ConnectionFactory {
         return result && shuttingDown;
     }
 
+    /**
+     * Returns whether this factory has been shut down and all managed connections have terminated.
+     * @return true if this factory has been shut down and all managed connections have terminated
+     */
+    public boolean isTerminated() {
+        return shuttingDown && connections.values().stream().allMatch(Http3ClientConnection::isTerminated);
+    }
+
     static class UdpAddress {
         String host;
         int port;

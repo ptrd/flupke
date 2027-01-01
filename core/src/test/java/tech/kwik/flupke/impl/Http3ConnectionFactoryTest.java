@@ -200,4 +200,22 @@ public class Http3ConnectionFactoryTest {
         // Then
         assertThat(connectionFactory.awaitTermination(Duration.ofMillis(10))).isTrue();
     }
+
+    @Test
+    public void withoutShutdownIsTerminatedReturnsFalse() throws Exception {
+        assertThat(connectionFactory.isTerminated()).isFalse();
+    }
+
+    @Test
+    public void afterShutdownWithIdleConnectionIsTerminatedReturnsTrue() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.shutdown();
+
+        // Then
+        assertThat(connectionFactory.isTerminated()).isTrue();
+    }
 }
