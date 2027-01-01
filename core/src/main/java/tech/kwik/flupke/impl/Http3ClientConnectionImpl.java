@@ -51,6 +51,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -71,6 +73,10 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     private ExecutorService executorService;
     private int maxReceivedHeaderSize = DEFAULT_MAX_RECEIVED_HEADER_SIZE;
     private long maxReceivedDataSize = MAX_RECEIVED_DATA_SIZE;
+    private boolean shuttingDown;
+    private ReentrantLock operationCountLock;
+    private Condition operationCountCondition;
+    private int operationCount;
 
     public Http3ClientConnectionImpl(String host, int port, Duration connectTimeout, Http3ConnectionSettings connectionSettings,
                                      DatagramSocketFactory datagramSocketFactory, boolean datagramEnabled, boolean reliableStreamResetEnabled,
@@ -81,6 +87,8 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     public Http3ClientConnectionImpl(QuicConnection quicConnection, boolean datagramEnabled, ExecutorService executorService) {
         super(quicConnection, datagramEnabled);
         this.executorService = Objects.requireNonNull(executorService);
+        operationCountLock = new ReentrantLock();
+        operationCountCondition = operationCountLock.newCondition();
 
         if (System.getProperty("jdk.http.maxHeaderSize") != null) {
             try {
@@ -117,21 +125,29 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     @Override
     public void connect() throws IOException {
         synchronized (this) {
-            if (! ((QuicClientConnection) quicConnection).isConnected()) {
-                ((QuicClientConnection) quicConnection).connect();
+            registerNewOperation();
+            try {
+                if (!((QuicClientConnection) quicConnection).isConnected()) {
+                    ((QuicClientConnection) quicConnection).connect();
+                }
+                if (!initialized) {
+                    startControlStream();
+                    initialized = true;
+                }
             }
-            if (!initialized) {
-                startControlStream();
-                initialized = true;
+            finally {
+                deregisterRequest();
             }
         }
     }
 
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException {
-        QuicStream httpStream = quicConnection.createStream(true);
-        sendRequest(request, httpStream);
+        registerNewOperation();
+        QuicStream httpStream = null;
         try {
+            httpStream = quicConnection.createStream(true);
+            sendRequest(request, httpStream);
             CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
             receiveResponse(request, responseBodyHandler, httpStream, response);
             return response.get();
@@ -161,9 +177,19 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         catch (HttpError e) {
             return new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null);
         }
+        finally {
+            deregisterOperation();
+        }
     }
 
     public <T> void sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler, CompletableFuture<HttpResponse<T>> result) {
+        try {
+            registerNewOperation();
+        }
+        catch (IOException closed) {
+            result.completeExceptionally(closed);
+            return;
+        }
         QuicStream httpStream = null;
         try {
             httpStream = quicConnection.createStream(true);
@@ -185,6 +211,56 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
         catch (HttpError e) {
             result.complete(new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null));
+        }
+        finally {
+            deregisterOperation();
+        }
+    }
+
+    /**
+     * Initiates an orderly shutdown of this connection: requests that are in progress are allowed to complete, but no
+     * new requests are accepted.
+     * This method does not wait for requests to complete (use {@link #awaitTermination(Duration)} for that) and does
+     * not close the underlying QUIC connection. Calling it more than once has no additional effect.
+     */
+    public void shutdown() {
+        operationCountLock.lock();
+        try {
+            shuttingDown = true;
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
+    /**
+     * Blocks until all requests that are in progress have completed after a shutdown request, or the given duration
+     * elapses, or the current thread is interrupted, whichever happens first.
+     * A request is completed when its response has been received completely, i.e. when the body of the
+     * {@link HttpResponse.BodySubscriber} has completed (normally or exceptionally). Note that for body handlers that
+     * provide the body before it is received, like {@link HttpResponse.BodyHandlers#ofInputStream()}, this method does
+     * not wait for the body to be read. Streams that were created with a CONNECT request are not taken into account.
+     * If the duration is zero or negative, this method does not wait, but only checks whether all requests have
+     * completed.
+     * If shutdown has not been called before or during this call and no requests are in progress, this method returns
+     * false immediately, without waiting for the given duration.
+     * @param duration  the maximum time to wait
+     * @return true if shutdown has been called and all requests have completed, false if the duration elapsed before
+     * that or shutdown has not been called
+     * @throws InterruptedException  if interrupted while waiting
+     * @throws ArithmeticException  if the duration is too large to be expressed in nanoseconds (approximately 292 years)
+     */
+    public boolean awaitTermination(Duration duration) throws InterruptedException {
+        long remainingNanos = duration.toNanos();
+        operationCountLock.lock();
+        try {
+            while (operationCount != 0 && remainingNanos > 0) {
+                remainingNanos = operationCountCondition.awaitNanos(remainingNanos);
+            }
+            return operationCount == 0 && shuttingDown;  // Return false if shutdown hasn't been called before or during this call.
+        }
+        finally {
+            operationCountLock.unlock();
         }
     }
 
@@ -309,16 +385,21 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         bodySubscriber.onSubscribe(bodySubscriptionHandler);
 
         CompletionStage<T> bodyCompletion = bodySubscriber.getBody();
+        registerOperation();
         bodyCompletion.whenComplete((body, error) -> {
-            if (error == null) {
-                response.complete(new Http3Response<>(
-                        request,
-                        responseInfo.statusCode(),
-                        responseInfo.headers(),
-                        body));
+            try {
+                if (error == null) {
+                    response.complete(new Http3Response<>(
+                            request,
+                            responseInfo.statusCode(),
+                            responseInfo.headers(),
+                            body));
+                } else {
+                    response.completeExceptionally(error);
+                }
             }
-            else {
-                response.completeExceptionally(error);
+            finally {
+                deregisterOperation();
             }
         });
     }
@@ -435,6 +516,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
 
     @Override
     public HttpResponse<HttpStream> sendExtendedConnectAndGetResponse(HttpRequest request, String protocol, String scheme, Duration settingsFrameTimeout) throws InterruptedException, HttpError, IOException {
+        checkNotShuttingDown();  // Fail fast, instead of waiting for the SETTINGS frame first
         if (! settingsFrameReceived.await(settingsFrameTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
             throw new ProtocolException("No SETTINGS frame received in time.");
         }
@@ -476,6 +558,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     }
 
     private HttpResponse<HttpStream> createHttpStreamWithHeaders(HttpRequest request, HeadersFrame headersFrame) throws IOException, HttpError {
+        checkNotShuttingDown();
         QuicStream httpStream = quicConnection.createStream(true);
         httpStream.getOutputStream().write(headersFrame.toBytes(qpackEncoder));
         httpStream.getOutputStream().flush();
@@ -570,6 +653,67 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             port = Http3ClientConnectionImpl.DEFAULT_HTTP3_PORT;
         }
         return uri.getHost() + ":" + port;
+    }
+
+    /**
+     * Registers a new operation, unless shutdown has been called. Checking for shutdown and registering is atomic with
+     * respect to shutdown, so awaitTermination cannot return true while a request is being started.
+     * @throws IOException  when shutdown has been called
+     */
+    private void registerNewOperation() throws IOException {
+        operationCountLock.lock();
+        try {
+            if (shuttingDown) {
+                throw new IOException("closed");
+            }
+            operationCount++;
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
+    /**
+     * Checks that shutdown has not been called, without registering an operation.
+     * @throws IOException  when shutdown has been called
+     */
+    private void checkNotShuttingDown() throws IOException {
+        operationCountLock.lock();
+        try {
+            if (shuttingDown) {
+                throw new IOException("closed");
+            }
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
+    /**
+     * Registers (additional) work for an opereation that is already in progress; is not refused when shutdown has been
+     * called, as requests that were started before shutdown must be able to complete.
+     */
+    private void registerOperation() {
+        operationCountLock.lock();
+        try {
+            operationCount++;
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
+    private void deregisterOperation() {
+        operationCountLock.lock();
+        try {
+            operationCount--;
+            if (operationCount == 0) {
+                operationCountCondition.signalAll();
+            }
+        }
+        finally {
+            operationCountLock.unlock();
+        }
     }
 
     private static Http3ConnectionSettings defaultConnectionSettings() {
