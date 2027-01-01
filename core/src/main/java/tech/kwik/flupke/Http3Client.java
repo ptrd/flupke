@@ -303,7 +303,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
     }
 
     /**
-     * Creates a new Http3ClientConnection object, even if there is already a connection to the same host.
+     * Creates a new unmanaged Http3ClientConnection, irrespective of whether there already is a connection to the same host.
      * The returned Http3ClientConnection object is not yet connected, enabling the caller to set additional settings
      * before connecting.
      * @param request  the request for which the connection is to be used (used to determine the host and port)
@@ -311,7 +311,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
      * @throws IOException
      */
     public Http3ClientConnection createConnection(HttpRequest request) throws IOException {
-        return http3ConnectionFactory.getConnection(request, true, true);
+        return http3ConnectionFactory.getConnection(request, false);
     }
 
     public Statistics getConnectionStatistics() {

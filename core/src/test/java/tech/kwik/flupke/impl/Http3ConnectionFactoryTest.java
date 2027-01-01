@@ -105,30 +105,43 @@ public class Http3ConnectionFactoryTest {
     }
 
     @Test
-    public void newConnection() throws Exception {
+    public void unmanagedConnectionDoesNotReplaceCachedConnection() throws Exception {
         // Given
         HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
-        Http3ClientConnection originalConnection = connectionFactory.getConnection(request);
+        Http3ClientConnection managedConnection = connectionFactory.getConnection(request, true);
 
         // When
-        Http3ClientConnection newConnection = connectionFactory.getConnection(request, true, false);
+        Http3ClientConnection unmanagedConnection = connectionFactory.getConnection(request, false);
 
         // Then
-        assertThat(newConnection).isNotSameAs(originalConnection);
-        assertThat(connectionFactory.getConnection(request)).isSameAs(originalConnection);
+        assertThat(unmanagedConnection).isNotSameAs(managedConnection);
+        assertThat(connectionFactory.getConnection(request, true)).isSameAs(managedConnection);
+    }
+
+
+    @Test
+    public void unmanagedConnectionIsNotCached() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+
+        // When
+        Http3ClientConnection unmanagedConnection = connectionFactory.getConnection(request, false);
+
+        // Then
+        Http3ClientConnection managedConnection = connectionFactory.getConnection(request, true);
+        assertThat(managedConnection).isNotSameAs(unmanagedConnection);
     }
 
     @Test
-    public void newConnectionWithReplace() throws Exception {
+    public void unmanagedConnectionsAreAlwaysNew() throws Exception {
         // Given
         HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
-        Http3ClientConnection originalConnection = connectionFactory.getConnection(request);
 
         // When
-        Http3ClientConnection newConnection = connectionFactory.getConnection(request, true, true);
+        Http3ClientConnection connection1 = connectionFactory.getConnection(request, false);
+        Http3ClientConnection connection2 = connectionFactory.getConnection(request, false);
 
         // Then
-        assertThat(newConnection).isNotSameAs(originalConnection);
-        assertThat(connectionFactory.getConnection(request)).isSameAs(newConnection);
+        assertThat(connection1).isNotSameAs(connection2);
     }
 }

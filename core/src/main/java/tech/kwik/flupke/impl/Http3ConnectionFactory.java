@@ -22,6 +22,7 @@ import tech.kwik.flupke.Http3Client;
 import tech.kwik.flupke.Http3ClientConnection;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.Map;
@@ -50,14 +51,21 @@ public class Http3ConnectionFactory {
     }
 
     public Http3ClientConnection getConnection(HttpRequest request) throws IOException {
-        return getConnection(request, false, false);
+        return getConnection(request, true);
     }
 
-    public Http3ClientConnection getConnection(HttpRequest request, boolean createNew, boolean replaceExisting) throws IOException {
-        if (replaceExisting && !createNew) {
-            throw new IllegalArgumentException("replaceExisting can only be true if createNew is true");
-        }
-
+    /**
+     * Returns an HTTP/3 connection for a given server address, specified by the given request object.
+     * A managed connection is cached, might be returned by successive calls for the same server address and will be
+     * properly closed when this client is closed.
+     * An unmanaged connection is not cached and will not be closed by this client.
+     * When this method returns a newly created HTTP/3 connection, is it not yet connected.
+     * @param request
+     * @param managed   whether a managed or unmanaged connection must be returned
+     * @return          a newly created (not connected) or a cached HTTP/3 connection
+     * @throws IOException
+     */
+    public Http3ClientConnection getConnection(HttpRequest request, boolean managed) throws IOException {
         int port = request.uri().getPort();
         if (port <= 0) {
             port = DEFAULT_HTTP3_PORT;
@@ -66,28 +74,20 @@ public class Http3ConnectionFactory {
 
         try {
             Http3ClientConnection connection;
-            if (createNew) {
-                connection = createConnection(address);
-                if (replaceExisting) {
-                    connections.put(address, connection);
-                }
+            if (managed) {
+                connection = connections.computeIfAbsent(address, this::createConnection);
             }
             else {
-                connection = connections.computeIfAbsent(address, this::createConnection);
+                connection = createConnection(address);
             }
             return connection;
         }
-        catch (RuntimeException error) {
-            if (error.getCause() instanceof IOException) {
-                throw (IOException) error.getCause();
-            }
-            else {
-                throw error;
-            }
+        catch (UncheckedIOException error) {
+            throw error.getCause();
         }
     }
     
-    private Http3ClientConnection createConnection(UdpAddress address) {
+    private Http3ClientConnection createConnection(UdpAddress address) throws UncheckedIOException {
         Http3ClientConnection http3Connection;
         try {
             Duration connectTimeout = http3Client.connectTimeout().orElse(DEFAULT_CONNECT_TIMEOUT);
@@ -95,7 +95,7 @@ public class Http3ConnectionFactory {
                     http3Client.getDatagramSocketFactory(), datagramEnabled, reliableStreamResetEnabled, executorService, http3Client.getLogger());
         }
         catch (IOException e) {
-            throw new RuntimeException(e);
+            throw new UncheckedIOException(e);
         }
         if (http3Client.receiveBufferSize().isPresent()) {
             http3Connection.setReceiveBufferSize(http3Client.receiveBufferSize().get());
