@@ -40,6 +40,12 @@ java {
     targetCompatibility = JavaVersion.VERSION_11
 }
 
+// Compile against the Java 11 API (not just the Java 11 language level), so that use of newer JDK API is
+// detected at compile time, regardless of the JDK that is used to run the build.
+tasks.withType(JavaCompile).configureEach {
+    options.release = 11
+}
+
 javadoc {
     options.addStringOption('Xdoclint:none', '-quiet')
     options.addBooleanOption('html5', true)

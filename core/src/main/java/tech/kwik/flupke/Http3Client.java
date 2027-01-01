@@ -45,7 +45,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 
-public class Http3Client extends HttpClient implements Http3ConnectionSettings {
+public class Http3Client extends HttpClient implements Http3ConnectionSettings, AutoCloseable {
 
     private final Duration connectTimeout;
     private final Long receiveBufferSize;
@@ -210,6 +210,33 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings {
     @Override
     public X509ExtendedKeyManager keyManager() {
         return keyManager;
+    }
+
+    // The following methods override HttpClient methods added in JDK 21 (when running on JDK 21+), but must remain
+    // compilable on Java 11, so they cannot be annotated with @Override.
+
+    @SuppressWarnings("Since15")  // Since15 actually means:  "Usage of API documented as @since X+"
+    public boolean awaitTermination(Duration duration) throws InterruptedException {
+        return false;
+    }
+
+    @SuppressWarnings("Since15")
+    public boolean isTerminated() {
+        return false;
+    }
+
+    @SuppressWarnings("Since15")
+    public void shutdown() {
+
+    }
+
+    @SuppressWarnings("Since15")
+    public void shutdownNow() {
+
+    }
+
+    @SuppressWarnings("Since15")
+    public void close() {
     }
 
     public boolean enableDatagram() {
