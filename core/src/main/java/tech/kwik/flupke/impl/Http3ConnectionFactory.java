@@ -18,6 +18,7 @@
  */
 package tech.kwik.flupke.impl;
 
+import tech.kwik.core.concurrent.DaemonThreadFactory;
 import tech.kwik.flupke.Http3Client;
 import tech.kwik.flupke.Http3ClientConnection;
 
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static tech.kwik.flupke.Http3ClientConnection.DEFAULT_CONNECT_TIMEOUT;
 import static tech.kwik.flupke.Http3ClientConnection.DEFAULT_HTTP3_PORT;
@@ -58,7 +60,8 @@ public class Http3ConnectionFactory {
      * Returns an HTTP/3 connection for a given server address, specified by the given request object.
      * A managed connection is cached, might be returned by successive calls for the same server address and will be
      * properly closed when this client is closed.
-     * An unmanaged connection is not cached and will not be closed by this client.
+     * An unmanaged connection is not cached and will not be closed by this client; it uses its own executor, so it is
+     * not affected by this client being closed.
      * When this method returns a newly created HTTP/3 connection, is it not yet connected.
      * @param request
      * @param managed   whether a managed or unmanaged connection must be returned
@@ -75,10 +78,12 @@ public class Http3ConnectionFactory {
         try {
             Http3ClientConnection connection;
             if (managed) {
-                connection = connections.computeIfAbsent(address, this::createConnection);
+                connection = connections.computeIfAbsent(address, addr -> createConnection(addr, executorService));
             }
             else {
-                connection = createConnection(address);
+                // Daemon threads of a cached thread pool end when idle, so this executor needs no explicit shutdown.
+                ExecutorService unmanagedExecutor = Executors.newCachedThreadPool(new DaemonThreadFactory("http3-unmanaged"));
+                connection = createConnection(address, unmanagedExecutor);
             }
             return connection;
         }
@@ -87,12 +92,12 @@ public class Http3ConnectionFactory {
         }
     }
     
-    private Http3ClientConnection createConnection(UdpAddress address) throws UncheckedIOException {
+    private Http3ClientConnection createConnection(UdpAddress address, ExecutorService executor) throws UncheckedIOException {
         Http3ClientConnection http3Connection;
         try {
             Duration connectTimeout = http3Client.connectTimeout().orElse(DEFAULT_CONNECT_TIMEOUT);
             http3Connection = new Http3ClientConnectionImpl(address.host, address.port, connectTimeout, http3Client,
-                    http3Client.getDatagramSocketFactory(), datagramEnabled, reliableStreamResetEnabled, executorService, http3Client.getLogger());
+                    http3Client.getDatagramSocketFactory(), datagramEnabled, reliableStreamResetEnabled, executor, http3Client.getLogger());
         }
         catch (IOException e) {
             throw new UncheckedIOException(e);
