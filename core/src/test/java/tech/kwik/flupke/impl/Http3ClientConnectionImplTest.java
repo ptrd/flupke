@@ -1372,6 +1372,117 @@ public class Http3ClientConnectionImplTest {
     }
 
     @Test
+    void shutdownWithoutRequestsInProgressShouldCloseQuicConnection() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        QuicClientConnection quicConnection = mockQuicConnection(http3Connection);
+
+        // When
+        http3Connection.shutdown();
+
+        // Then
+        verify(quicConnection).close(eq((long) H3_NO_ERROR), any());
+    }
+
+    @Test
+    void quicConnectionShouldBeClosedOnlyOnceWhenNoRequestsWereInProgress() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        QuicClientConnection quicConnection = mockQuicConnection(http3Connection);
+
+        // When
+        http3Connection.shutdown();
+        http3Connection.awaitTermination(Duration.ZERO);
+        http3Connection.shutdown();
+        http3Connection.awaitTermination(Duration.ZERO);
+
+        // Then
+        verify(quicConnection, times(1)).close(anyLong(), any());
+    }
+
+    @Test
+    void quicConnectionShouldBeClosedOnlyOnceWhenRequestWasInProgress() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+        http3Connection.shutdown();
+        FutureTask<Boolean> termination = awaitTerminationInBackground(http3Connection, Duration.ofSeconds(5));
+
+        // When
+        responseStream.release();
+        assertThat(termination.get(5, TimeUnit.SECONDS)).isTrue();
+        response.get(5, TimeUnit.SECONDS);
+        http3Connection.shutdown();
+        http3Connection.awaitTermination(Duration.ZERO);
+
+        // Then
+        verify(quicConnection, timeout(5000).times(1)).close(anyLong(), any());
+        verify(quicConnection, after(100).times(1)).close(anyLong(), any());
+    }
+
+    @Test
+    void shutdownShouldNotCloseQuicConnectionThatIsNotOwned() throws Exception {
+        // Given
+        QuicClientConnection quicConnection = mock(QuicClientConnection.class);
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl(quicConnection, false, Executors.newSingleThreadExecutor());
+
+        // When
+        http3Connection.shutdown();
+
+        // Then
+        assertThat(http3Connection.awaitTermination(Duration.ZERO)).isTrue();
+        verify(quicConnection, never()).close(anyLong(), any());
+    }
+
+    @Test
+    void quicConnectionShouldBeClosedWhenLastSendCompletesAfterShutdown() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+        http3Connection.shutdown();
+        verify(quicConnection, never()).close(anyLong(), any());
+
+        // When
+        responseStream.release();
+
+        // Then
+        assertThat(response.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        verify(quicConnection, timeout(5000).times(1)).close(eq((long) H3_NO_ERROR), any());
+    }
+
+    @Test
+    void quicConnectionShouldBeClosedWhenLastSendAsyncResponseBodyIsReceivedAfterShutdown() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        byte[] responseBytes = new byte[] {
+                // Partial response for Headers frame, the rest is covered by the mock decoder
+                0x01, // type Headers Frame
+                0x00, // payload length
+                // Complete response for Data frame
+                0x00, // type Data Frame
+                0x05, // payload length
+                0x4e, 0x69, 0x63, 0x65, 0x21, // 'Nice!'
+        };
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection, responseBytes, 2);
+        CompletableFuture<HttpResponse<String>> response = new CompletableFuture<>();
+        http3Connection.sendAsync(dummyRequest(), HttpResponse.BodyHandlers.ofString(), response);
+        responseStream.awaitReadBlocked();  // Headers are received, body is being read
+        http3Connection.shutdown();
+        verify(quicConnection, never()).close(anyLong(), any());
+
+        // When
+        responseStream.release();
+
+        // Then
+        assertThat(response.get(5, TimeUnit.SECONDS).body()).isEqualTo("Nice!");
+        verify(quicConnection, timeout(5000).times(1)).close(eq((long) H3_NO_ERROR), any());
+    }
+
+    @Test
     void awaitTerminationShouldReturnFalseWhenRequestsCompleteButShutdownWasNotCalled() throws Exception {
         // Given
         Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);

@@ -68,6 +68,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
 
     private InputStream serverPushStream;
     private Statistics connectionStats;
+    private boolean ownQuicConnection;
     private boolean initialized;
     private Consumer<HttpStream> bidirectionalStreamHandler;
     private ExecutorService executorService;
@@ -82,6 +83,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                                      DatagramSocketFactory datagramSocketFactory, boolean datagramEnabled, boolean reliableStreamResetEnabled,
                                      ExecutorService executorService, Logger logger) throws IOException {
         this(createQuicConnection(host, port, connectTimeout, connectionSettings, datagramSocketFactory, datagramEnabled, reliableStreamResetEnabled, logger), datagramEnabled, executorService);
+        ownQuicConnection = true;
     }
 
     public Http3ClientConnectionImpl(QuicConnection quicConnection, boolean datagramEnabled, ExecutorService executorService) {
@@ -136,8 +138,18 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 }
             }
             finally {
-                deregisterRequest();
+                boolean done = deregisterOperation();
+                if (done) {
+                    disconnect();
+                }
             }
+        }
+    }
+
+    private void disconnect() {
+        assert shuttingDown;
+        if (ownQuicConnection) {
+            quicConnection.close(H3_NO_ERROR, "shutdown");
         }
     }
 
@@ -178,7 +190,10 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             return new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null);
         }
         finally {
-            deregisterOperation();
+            boolean done = deregisterOperation();
+            if (done) {
+                disconnect();
+            }
         }
     }
 
@@ -213,23 +228,36 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             result.complete(new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null));
         }
         finally {
-            deregisterOperation();
+            boolean done = deregisterOperation();
+            if (done) {
+                disconnect();
+            }
         }
     }
 
     /**
      * Initiates an orderly shutdown of this connection: requests that are in progress are allowed to complete, but no
      * new requests are accepted.
-     * This method does not wait for requests to complete (use {@link #awaitTermination(Duration)} for that) and does
-     * not close the underlying QUIC connection. Calling it more than once has no additional effect.
+     * When no requests are in progress (anymore), the underlying QUIC connection is closed (with H3_NO_ERROR): either
+     * immediately by this method, or as soon as the last request that was in progress completes. Note that this also
+     * terminates streams that were created with a CONNECT request (e.g. tunnels or WebTransport sessions), as these
+     * are not considered requests in progress. A QUIC connection that was passed to the constructor (i.e. not created
+     * by this object) is not closed.
+     * This method does not wait for requests to complete (use {@link #awaitTermination(Duration)} for that). Calling it
+     * more than once has no additional effect.
      */
     public void shutdown() {
+        boolean mustDisconnect;
         operationCountLock.lock();
         try {
+            mustDisconnect = !shuttingDown && operationCount == 0;
             shuttingDown = true;
         }
         finally {
             operationCountLock.unlock();
+        }
+        if (mustDisconnect) {
+            disconnect();
         }
     }
 
@@ -399,7 +427,10 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 }
             }
             finally {
-                deregisterOperation();
+                boolean done = deregisterOperation();
+                if (done) {
+                    disconnect();
+                }
             }
         });
     }
@@ -703,13 +734,14 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
-    private void deregisterOperation() {
+    private boolean deregisterOperation() {
         operationCountLock.lock();
         try {
             operationCount--;
             if (operationCount == 0) {
                 operationCountCondition.signalAll();
             }
+            return shuttingDown && operationCount == 0;
         }
         finally {
             operationCountLock.unlock();
