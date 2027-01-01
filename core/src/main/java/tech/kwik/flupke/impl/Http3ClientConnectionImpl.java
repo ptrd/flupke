@@ -46,11 +46,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -78,6 +76,13 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     private ReentrantLock operationCountLock;
     private Condition operationCountCondition;
     private int operationCount;
+    // Set (under operationCountLock) when shutdownNow is called; volatile so it can be read without lock.
+    private volatile boolean abortingNow;
+    // Request streams and response bodies in progress, that must be aborted by shutdownNow; guarded by operationCountLock.
+    private final Set<QuicStream> activeRequestStreams = new HashSet<>();
+    private final Set<BodySubscriptionHandler<?>> activeBodies = new HashSet<>();
+    // Ensures the QUIC connection is closed only once, either by shutdown(Now) or when the last request completes.
+    private final AtomicBoolean disconnected = new AtomicBoolean();
 
     public Http3ClientConnectionImpl(String host, int port, Duration connectTimeout, Http3ConnectionSettings connectionSettings,
                                      DatagramSocketFactory datagramSocketFactory, boolean datagramEnabled, boolean reliableStreamResetEnabled,
@@ -148,7 +153,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
 
     private void disconnect() {
         assert shuttingDown;
-        if (ownQuicConnection) {
+        if (ownQuicConnection && disconnected.compareAndSet(false, true)) {
             quicConnection.close(H3_NO_ERROR, "shutdown");
         }
     }
@@ -159,6 +164,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         QuicStream httpStream = null;
         try {
             httpStream = quicConnection.createStream(true);
+            trackRequestStream(httpStream);
             sendRequest(request, httpStream);
             CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
             receiveResponse(request, responseBodyHandler, httpStream, response);
@@ -170,11 +176,14 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof IOException) {
-                throw (IOException) cause;
+                throw asShutdownNowIfAborting((IOException) cause);
             }
             else {
                 throw new IOException("Error while getting response: " + cause, cause);
             }
+        }
+        catch (IOException e) {
+            throw asShutdownNowIfAborting(e);
         }
         catch (ConnectionError e) {
             connectionError(e.getHttp3ErrorCode());
@@ -190,6 +199,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             return new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null);
         }
         finally {
+            untrackRequestStream(httpStream);
             boolean done = deregisterOperation();
             if (done) {
                 disconnect();
@@ -208,11 +218,12 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         QuicStream httpStream = null;
         try {
             httpStream = quicConnection.createStream(true);
+            trackRequestStream(httpStream);
             sendRequest(request, httpStream);
             receiveResponse(request, responseBodyHandler, httpStream, result);
         }
         catch (IOException e) {
-            result.completeExceptionally(e);
+            result.completeExceptionally(asShutdownNowIfAborting(e));
         }
         catch (ConnectionError e) {
             connectionError(e.getHttp3ErrorCode());
@@ -228,6 +239,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
             result.complete(new Http3Response<>(request, e.getStatusCode(), HttpHeaders.of(Map.of(), (a,b) -> true), null));
         }
         finally {
+            untrackRequestStream(httpStream);
             boolean done = deregisterOperation();
             if (done) {
                 disconnect();
@@ -259,6 +271,39 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         if (mustDisconnect) {
             disconnect();
         }
+    }
+
+    /**
+     * Initiates an immediate shutdown of this connection: no new requests are accepted and requests that are in
+     * progress are aborted. Their streams are reset (and reading is aborted) with H3_REQUEST_CANCELLED, which lets
+     * pending reads and writes fail; response bodies that are still being received are completed exceptionally, even
+     * when the body subscriber is not requesting data. Requests that are aborted fail with an IOException with message
+     * "shutdownNow". A QUIC connection created by this object is closed immediately (with H3_NO_ERROR), which also
+     * aborts a connect that is in progress; a QUIC connection that was passed to the constructor is not closed.
+     * This method does not wait for the aborted requests to complete (use {@link #awaitTermination(Duration)} for
+     * that). Calling it more than once has no additional effect; it can be called after {@link #shutdown()}.
+     */
+    public void shutdownNow() {
+        List<QuicStream> streams;
+        List<BodySubscriptionHandler<?>> bodies;
+        operationCountLock.lock();
+        try {
+            if (abortingNow) {
+                // Streams and bodies registered after the first call are aborted when registered.
+                return;
+            }
+            shuttingDown = true;
+            abortingNow = true;
+            streams = new ArrayList<>(activeRequestStreams);
+            bodies = new ArrayList<>(activeBodies);
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+        // Outside the lock: aborting may complete operations, which requires the lock.
+        streams.forEach(Http3ClientConnectionImpl::abortStream);
+        bodies.forEach(BodySubscriptionHandler::abort);
+        disconnect();
     }
 
     /**
@@ -426,6 +471,8 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
         BodySubscriptionHandler bodySubscriptionHandler = new BodySubscriptionHandler(httpStream, frameSequenceChecker, bodySubscriber, responseInfo);
         bodySubscriber.onSubscribe(bodySubscriptionHandler);
+        // Only after onSubscribe, as shutdownNow may signal an error to the subscriber.
+        trackBody(bodySubscriptionHandler);
 
         CompletionStage<T> bodyCompletion = bodySubscriber.getBody();
         registerOperation();
@@ -442,6 +489,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 }
             }
             finally {
+                untrackBody(bodySubscriptionHandler);
                 boolean done = deregisterOperation();
                 if (done) {
                     disconnect();
@@ -763,6 +811,86 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         }
     }
 
+    /**
+     * Registers a request stream, so it can be aborted by shutdownNow; if shutdownNow has already been called, the
+     * stream is aborted right away (which covers a request that was started just before shutdownNow was called).
+     */
+    private void trackRequestStream(QuicStream stream) {
+        operationCountLock.lock();
+        try {
+            if (!abortingNow) {
+                activeRequestStreams.add(stream);
+                return;
+            }
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+        // If it gets here, abortingNow is (was) true
+        abortStream(stream);
+    }
+
+    private void untrackRequestStream(QuicStream stream) {
+        if (stream != null) {
+            operationCountLock.lock();
+            try {
+                activeRequestStreams.remove(stream);
+            }
+            finally {
+                operationCountLock.unlock();
+            }
+        }
+    }
+
+    /**
+     * Registers a response body that is being received, so it can be aborted by shutdownNow; if shutdownNow has
+     * already been called, the body is aborted right away.
+     */
+    private void trackBody(BodySubscriptionHandler<?> body) {
+        operationCountLock.lock();
+        try {
+            if (!abortingNow) {
+                activeBodies.add(body);
+                return;
+            }
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+        // If it gets here, abortingNow is (was) true
+        body.abort();
+    }
+
+    private void untrackBody(BodySubscriptionHandler<?> body) {
+        operationCountLock.lock();
+        try {
+            activeBodies.remove(body);
+        }
+        finally {
+            operationCountLock.unlock();
+        }
+    }
+
+    private static void abortStream(QuicStream stream) {
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1.1
+        // "Implementations SHOULD cancel requests by abruptly terminating any directions of a stream that are still
+        //  open. To do so, an implementation resets the sending parts of streams and aborts reading on the receiving
+        //  arts of streams; ()"
+        // "Client SHOULD use the error code H3_REQUEST_CANCELLED to cancel requests. "
+        stream.abortReading(H3_REQUEST_CANCELLED);
+        stream.resetStream(H3_REQUEST_CANCELLED);
+    }
+
+    /**
+     * When shutdownNow has been called, the given exception (most likely caused by the stream being aborted) is
+     * replaced by an exception that makes clear that the request was aborted by shutdownNow.
+     */
+    private IOException asShutdownNowIfAborting(IOException exception) {
+        if (abortingNow && !exception.getMessage().equals("shutdownNow")) {
+            return new IOException("shutdownNow");
+        }
+        return exception;
+    }
     private static Http3ConnectionSettings defaultConnectionSettings() {
         return new Http3ConnectionSettings() {
             @Override
@@ -913,6 +1041,9 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
         private final DataFramesReader dataFramesReader;
         private final ExecutorService executor;
         private volatile IOException bodyReadException;
+        // Ensures the subscriber receives at most one terminal signal (onComplete or onError), e.g. when reading fails
+        // because shutdownNow aborted the stream, while shutdownNow also signals an error.
+        private final AtomicBoolean terminated = new AtomicBoolean();
 
         public BodySubscriptionHandler(QuicStream httpStream, ResponseFramesSequenceChecker frameSequenceChecker,
                                        HttpResponse.BodySubscriber bodySubscriber, HttpResponseInfo responseInfo) {
@@ -927,15 +1058,19 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
 
         @Override
         public void request(long n) {
-            executor.submit(() -> {
-                try {
-                    sendData(n);
-                }
-                catch (Throwable e) {
-                    bodySubscriber.onError(e);
-                    dispose();
-                }
-            });
+            try {
+                executor.submit(() -> {
+                    try {
+                        sendData(n);
+                    }
+                    catch (Throwable e) {
+                        signalError(e);
+                    }
+                });
+            }
+            catch (RejectedExecutionException alreadyTerminated) {
+                // A terminal signal has been sent (or is being sent), so requesting more has no effect.
+            }
         }
 
         private void sendData(long n) {
@@ -963,27 +1098,52 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
                 if (bytesRead < 0) {
                     // End of stream
                     frameSequenceChecker.done();
-                    bodySubscriber.onComplete();
-                    dispose();
+                    signalComplete();
                 }
             }
             catch (IOException e) {
-                bodyReadException = e;
-                bodySubscriber.onError(e);
-                dispose();
+                bodyReadException = asShutdownNowIfAborting(e);
+                signalError(bodyReadException);
             }
             catch (ConnectionError e) {
                 connectionError(e.getHttp3ErrorCode());
                 bodyReadException = new EOFException();
-                bodySubscriber.onError(bodyReadException);
-                dispose();
+                signalError(bodyReadException);
             }
         }
 
         @Override
         public void cancel() {
             httpStream.abortReading(H3_REQUEST_CANCELLED);
-            bodySubscriber.onComplete();
+            signalComplete();
+        }
+
+        /**
+         * Aborts receiving the body, because of shutdownNow: resets the stream and signals an error to the subscriber.
+         * The error is signalled on the executor, to keep the subscriber's signals serialized; if a read is in progress,
+         * it fails because the stream is aborted (and signals the error itself), so the signal below is not sent.
+         */
+        void abort() {
+            abortStream(httpStream);
+            try {
+                executor.submit(() -> signalError(new IOException("shutdownNow")));
+            }
+            catch (RejectedExecutionException alreadyTerminated) {
+                // Body is already completed
+            }
+        }
+
+        private void signalComplete() {
+            if (terminated.compareAndSet(false, true)) {
+                bodySubscriber.onComplete();
+            }
+            dispose();
+        }
+
+        private void signalError(Throwable error) {
+            if (terminated.compareAndSet(false, true)) {
+                bodySubscriber.onError(error);
+            }
             dispose();
         }
 

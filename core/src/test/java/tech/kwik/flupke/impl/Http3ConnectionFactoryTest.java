@@ -218,4 +218,32 @@ public class Http3ConnectionFactoryTest {
         // Then
         assertThat(connectionFactory.isTerminated()).isTrue();
     }
+
+    @Test
+    public void shutdownNowShutsDownManagedConnectionsAndRefusesNewOnes() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection connection = connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.shutdownNow();
+
+        // Then
+        assertThat(connection.isTerminated()).isTrue();
+        assertThat(connectionFactory.isTerminated()).isTrue();
+        assertThatThrownBy(() -> connectionFactory.getConnection(request)).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    public void shutdownNowDoesNotAffectUnmanagedConnections() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection unmanagedConnection = connectionFactory.getConnection(request, false);
+
+        // When
+        connectionFactory.shutdownNow();
+
+        // Then
+        assertThat(unmanagedConnection.isTerminated()).isFalse();
+    }
 }

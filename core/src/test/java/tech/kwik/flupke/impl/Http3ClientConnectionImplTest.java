@@ -52,6 +52,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -64,6 +65,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 import static tech.kwik.flupke.impl.Http3ConnectionImpl.*;
 import static tech.kwik.flupke.impl.SettingsFrame.SETTINGS_ENABLE_CONNECT_PROTOCOL;
@@ -74,6 +76,8 @@ public class Http3ClientConnectionImplTest {
 
     private List<Map.Entry<String, String>> mockEncoderCompressedHeaders = new ArrayList<>();
     private QuicClientConnection quicConnection;
+    // The stream mock created by the last call to mockQuicConnectionWithBlockingResponse.
+    private QuicStream blockingStreamMock;
 
     // An empty headers that is used in combination with the mockQuicConnectionWithStreams method.
     private byte[] MOCK_HEADER = new byte[] {
@@ -2298,6 +2302,12 @@ public class Http3ClientConnectionImplTest {
         QuicStream http3StreamMock = mockQuicConnectionWithStreams(http3Connection, response);
         BlockingInputStream responseStream = new BlockingInputStream(response, blockAt);
         when(http3StreamMock.getInputStream()).thenReturn(responseStream);
+        // Like a real QUIC stream, aborting reading lets a blocked read fail.
+        doAnswer(invocation -> {
+            responseStream.abort();
+            return null;
+        }).when(http3StreamMock).abortReading(anyLong());
+        blockingStreamMock = http3StreamMock;
         return responseStream;
     }
 
@@ -2490,6 +2500,7 @@ public class Http3ClientConnectionImplTest {
         private int position;
         private final CountDownLatch readBlocked = new CountDownLatch(1);
         private final CountDownLatch released = new CountDownLatch(1);
+        private volatile boolean aborted;
 
         BlockingInputStream(byte[] data) {
             this(data, 0);
@@ -2505,6 +2516,11 @@ public class Http3ClientConnectionImplTest {
         }
 
         void release() {
+            released.countDown();
+        }
+
+        void abort() {
+            aborted = true;
             released.countDown();
         }
 
@@ -2544,6 +2560,9 @@ public class Http3ClientConnectionImplTest {
             }
             catch (InterruptedException e) {
                 throw new InterruptedIOException();
+            }
+            if (aborted) {
+                throw new IOException("Stream closed");
             }
         }
     }
@@ -2600,4 +2619,234 @@ public class Http3ClientConnectionImplTest {
         assertThat(http3Connection.awaitTermination(Duration.ofSeconds(5))).isTrue();
         assertThat(http3Connection.isTerminated()).isTrue();
     }
+
+    //region shutdownNow
+    @Test
+    void shutdownNowShouldAbortSendWaitingForResponse() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+        assertThat(http3Connection.awaitTermination(Duration.ofSeconds(5))).isTrue();
+        verify(blockingStreamMock).abortReading(H3_REQUEST_CANCELLED);
+        verify(blockingStreamMock).resetStream(H3_REQUEST_CANCELLED);
+    }
+
+    @Test
+    void shutdownNowShouldAbortSendAsyncWaitingForResponse() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = new CompletableFuture<>();
+        HttpRequest request = dummyRequest();
+        new Thread(() -> http3Connection.sendAsync(request, HttpResponse.BodyHandlers.ofString(), response)).start();
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+        assertThat(http3Connection.awaitTermination(Duration.ofSeconds(5))).isTrue();
+    }
+
+    @Test
+    void shutdownNowShouldAbortBodyBeingRead() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        byte[] responseBytes = new byte[] {
+                0x01, 0x00,                         // Headers frame
+                0x00, 0x05, 'h', 'e', 'l', 'l', 'o' // Data frame
+        };
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection, responseBytes, responseBytes.length - 1);
+        TerminalSignalCountingSubscriber subscriber = new TerminalSignalCountingSubscriber(true);
+        CompletableFuture<HttpResponse<Void>> response = new CompletableFuture<>();
+        http3Connection.sendAsync(dummyRequest(), responseInfo -> subscriber, response);
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        verify(blockingStreamMock).abortReading(H3_REQUEST_CANCELLED);
+        assertThatThrownBy(() -> subscriber.getBody().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+    }
+
+    @Test
+    void shutdownNowShouldAbortBodyOfSubscriberThatIsNotRequestingData() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, MOCK_HEADER);
+        TerminalSignalCountingSubscriber subscriber = new TerminalSignalCountingSubscriber(false);
+        CompletableFuture<HttpResponse<Void>> response = new CompletableFuture<>();
+        http3Connection.sendAsync(dummyRequest(), responseInfo -> subscriber, response);
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+        assertThatThrownBy(() -> subscriber.getBody().toCompletableFuture().get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+        assertThat(subscriber.onErrorCount.get()).isEqualTo(1);
+    }
+
+    @Test
+    void requestThatIsStartedWhileShutdownNowIsCalledShouldBeAborted() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithBlockingResponse(http3Connection);
+        // shutdownNow is called after the request has been registered, but before its stream is tracked
+        when(quicConnection.createStream(anyBoolean())).thenAnswer(invocation -> {
+            http3Connection.shutdownNow();
+            return blockingStreamMock;
+        });
+
+        // When
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+
+        // Then
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(IOException.class)
+                .cause().hasMessage("shutdownNow");
+        verify(blockingStreamMock).resetStream(H3_REQUEST_CANCELLED);
+        assertThat(http3Connection.awaitTermination(Duration.ofSeconds(5))).isTrue();
+    }
+
+    @Test
+    void requestAfterShutdownNowShouldFail() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, MOCK_HEADER);
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThatThrownBy(() -> http3Connection.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                .isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void shutdownNowShouldCloseOwnQuicConnectionImmediately() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        verify(quicConnection, atLeastOnce()).close(eq((long) H3_NO_ERROR), anyString());
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(IOException.class);
+    }
+
+    @Test
+    void shutdownNowWithoutRequestsShouldTerminate() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        mockQuicConnectionWithStreams(http3Connection, MOCK_HEADER);
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThat(http3Connection.isTerminated()).isTrue();
+        verify(quicConnection).close(eq((long) H3_NO_ERROR), anyString());
+    }
+
+    @Test
+    void shutdownNowShouldNotCloseQuicConnectionNotCreatedByIt() throws Exception {
+        // Given
+        QuicClientConnection externalQuicConnection = mock(QuicClientConnection.class);
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl(externalQuicConnection, false, Executors.newCachedThreadPool());
+
+        // When
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThat(http3Connection.isTerminated()).isTrue();
+        verify(externalQuicConnection, never()).close(anyLong(), any());
+    }
+
+    @Test
+    void shutdownNowCalledTwiceShouldAbortOnlyOnce() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        BlockingInputStream responseStream = mockQuicConnectionWithBlockingResponse(http3Connection);
+        CompletableFuture<HttpResponse<String>> response = sendInBackground(http3Connection);
+        responseStream.awaitReadBlocked();
+
+        // When
+        http3Connection.shutdownNow();
+        http3Connection.shutdownNow();
+
+        // Then
+        assertThatThrownBy(() -> response.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(IOException.class);
+        verify(blockingStreamMock, times(1)).resetStream(H3_REQUEST_CANCELLED);
+        verify(quicConnection, times(1)).close(eq((long) H3_NO_ERROR), anyString());
+    }
+
+    /**
+     * Body subscriber that counts terminal signals; it either requests all data, or none at all.
+     */
+    private static class TerminalSignalCountingSubscriber implements HttpResponse.BodySubscriber<Void> {
+        private final boolean requestData;
+        private final CompletableFuture<Void> body = new CompletableFuture<>();
+        final AtomicInteger onCompleteCount = new AtomicInteger();
+        final AtomicInteger onErrorCount = new AtomicInteger();
+        volatile Throwable error;
+
+        TerminalSignalCountingSubscriber(boolean requestData) {
+            this.requestData = requestData;
+        }
+
+        @Override
+        public CompletionStage<Void> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            if (requestData) {
+                subscription.request(Long.MAX_VALUE);
+            }
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> item) {
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            error = throwable;
+            onErrorCount.incrementAndGet();
+            body.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            onCompleteCount.incrementAndGet();
+            body.complete(null);
+        }
+    }
+    //endregion
 }

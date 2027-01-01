@@ -155,4 +155,13 @@ public class Http3ClientTest {
 
         assertThat(httpClient.isTerminated()).isTrue();
     }
+
+    @Test
+    public void clientIsTerminatedAfterShutdownNow() {
+        Http3Client httpClient = (Http3Client) Http3Client.newHttpClient();
+
+        httpClient.shutdownNow();
+
+        assertThat(httpClient.isTerminated()).isTrue();
+    }
 }

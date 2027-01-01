@@ -127,6 +127,14 @@ public class Http3ConnectionFactory {
         connections.values().forEach(c -> c.shutdown());
     }
 
+    /**
+     * Like {@link #shutdown()}, but also aborts the requests that are in progress on the managed connections.
+     */
+    public void shutdownNow() {
+        shuttingDown = true;
+        connections.values().forEach(Http3ClientConnection::shutdownNow);
+    }
+
     private void checkNotShuttingDown() throws IOException {
         if (shuttingDown) {
             throw new IOException("closed");

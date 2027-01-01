@@ -232,7 +232,8 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @SuppressWarnings("Since15")
     public void shutdownNow() {
-
+        http3ConnectionFactory.shutdownNow();
+        executorService.shutdown();
     }
 
     @SuppressWarnings("Since15")

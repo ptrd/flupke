@@ -108,6 +108,11 @@ public interface Http3ClientConnection extends Http3Connection {
 
     void shutdown();
 
+    /**
+     * Initiates an immediate shutdown: no new requests are accepted and requests that are in progress are aborted.
+     */
+    void shutdownNow();
+
     boolean awaitTermination(Duration duration) throws InterruptedException;
 
     /**
