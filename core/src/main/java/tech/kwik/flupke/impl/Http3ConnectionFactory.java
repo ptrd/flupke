@@ -50,23 +50,7 @@ public class Http3ConnectionFactory {
     }
 
     public Http3ClientConnection getConnection(HttpRequest request) throws IOException {
-        int port = request.uri().getPort();
-        if (port <= 0) {
-            port = DEFAULT_HTTP3_PORT;
-        }
-        UdpAddress address = new UdpAddress(request.uri().getHost(), port);
-
-        try {
-            return connections.computeIfAbsent(address, this::createConnection);
-        }
-        catch (RuntimeException error) {
-            if (error.getCause() instanceof IOException) {
-                throw (IOException) error.getCause();
-            }
-            else {
-                throw error;
-            }
-        }
+        return getConnection(request, false, false);
     }
 
     public Http3ClientConnection getConnection(HttpRequest request, boolean createNew, boolean replaceExisting) throws IOException {
