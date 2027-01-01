@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.http.HttpRequest;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,6 +44,7 @@ public class Http3ConnectionFactory {
     private final boolean reliableStreamResetEnabled;
     private final Map<UdpAddress, Http3ClientConnection> connections;
     protected ExecutorService executorService;
+    private volatile boolean shuttingDown;
 
     public Http3ConnectionFactory(Http3Client http3Client, boolean datagramEnabled, boolean reliableStreamResetEnabled, ExecutorService executorService) {
         this.http3Client = http3Client;
@@ -75,10 +77,18 @@ public class Http3ConnectionFactory {
         }
         UdpAddress address = new UdpAddress(request.uri().getHost(), port);
 
+        checkNotShuttingDown();
         try {
             Http3ClientConnection connection;
             if (managed) {
                 connection = connections.computeIfAbsent(address, addr -> createConnection(addr, executorService));
+                // Shutdown might have started while the connection was being created, in which case shutdown may not
+                // have seen it. Because the flag is set before shutdown iterates over the connections, either shutdown
+                // sees the connection, or the flag is seen here (or both, which is harmless, as shutdown is idempotent).
+                if (shuttingDown) {
+                    connection.shutdown();
+                    throw new IOException("closed");
+                }
             }
             else {
                 // Daemon threads of a cached thread pool end when idle, so this executor needs no explicit shutdown.
@@ -106,6 +116,47 @@ public class Http3ConnectionFactory {
             http3Connection.setReceiveBufferSize(http3Client.receiveBufferSize().get());
         }
         return http3Connection;
+    }
+
+    /**
+     * Shuts down all connections created by this factory; after this method is called, no new connections can be
+     * obtained from this factory.
+     */
+    public void shutdown() {
+        shuttingDown = true;
+        connections.values().forEach(c -> c.shutdown());
+    }
+
+    private void checkNotShuttingDown() throws IOException {
+        if (shuttingDown) {
+            throw new IOException("closed");
+        }
+    }
+
+    /**
+     * Blocks until all managed connections have terminated after a shutdown request, or the given duration elapses,
+     * or the current thread is interrupted, whichever happens first.
+     * @param duration  the maximum time to wait
+     * @return  true if this factory has been shut down and all managed connections have terminated, false otherwise
+     *          (which is also the case when shutdown hasn't been called before or during this call)
+     * @throws InterruptedException  if interrupted while waiting
+     */
+    public boolean awaitTermination(Duration duration) throws InterruptedException {
+        long totalNanos = duration.toNanos();
+        long start = System.nanoTime();
+        boolean result = true;
+        Collection<Http3ClientConnection> terminating = this.connections.values();
+        for (Http3ClientConnection connection: terminating) {
+            // Computed as difference of elapsed time to avoid overflow; when time is up, a non-positive duration is
+            // passed, so the connection is still checked (without waiting) for having terminated.
+            long remainingNanos = totalNanos - (System.nanoTime() - start);
+            boolean terminated = connection.awaitTermination(Duration.ofNanos(remainingNanos));
+            if (! terminated) {
+                result = false;
+            }
+        }
+        // Without shutdown, there is no termination, even if there are no connections (yet).
+        return result && shuttingDown;
     }
 
     static class UdpAddress {

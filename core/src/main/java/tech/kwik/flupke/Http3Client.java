@@ -217,7 +217,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @SuppressWarnings("Since15")  // Since15 actually means:  "Usage of API documented as @since X+"
     public boolean awaitTermination(Duration duration) throws InterruptedException {
-        return false;
+        return http3ConnectionFactory.awaitTermination(duration);
     }
 
     @SuppressWarnings("Since15")
@@ -227,7 +227,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @SuppressWarnings("Since15")
     public void shutdown() {
-
+        http3ConnectionFactory.shutdown();
     }
 
     @SuppressWarnings("Since15")
@@ -237,6 +237,30 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @SuppressWarnings("Since15")
     public void close() {
+        // Same implementation as in JDK 21+
+        boolean terminated = isTerminated();
+        if (!terminated) {
+            shutdown();
+            boolean interrupted = false;
+            while (!terminated) {
+                try {
+                    terminated = awaitTermination(Duration.ofDays(1L));
+                }
+                catch (InterruptedException e) {
+                    if (!interrupted) {
+                        interrupted = true;
+                        shutdownNow();
+                        if (isTerminated()) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        executorService.shutdown();
     }
 
     public boolean enableDatagram() {

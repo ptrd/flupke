@@ -106,5 +106,9 @@ public interface Http3ClientConnection extends Http3Connection {
      */
     void registerBidirectionalStreamHandler(Consumer<HttpStream> streamHandler);
 
+    void shutdown();
+
+    boolean awaitTermination(Duration duration) throws InterruptedException;
+
     Statistics getConnectionStats();
 }

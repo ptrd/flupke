@@ -144,4 +144,60 @@ public class Http3ConnectionFactoryTest {
         // Then
         assertThat(connection1).isNotSameAs(connection2);
     }
+
+    @Test
+    public void afterShutdownNoNewConnectionCanBeObtained() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+
+        // When
+        connectionFactory.shutdown();
+
+        // Then
+        assertThatThrownBy(() -> connectionFactory.getConnection(request)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> connectionFactory.getConnection(request, true)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> connectionFactory.getConnection(request, false)).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    public void afterShutdownExistingConnectionCannotBeObtained() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.shutdown();
+
+        // Then
+        assertThatThrownBy(() -> connectionFactory.getConnection(request)).isInstanceOf(IOException.class);
+    }
+
+    @Test
+    public void afterShutdownAwaitTerminationDoesNotBlockOnRequestAfterShutdown() throws Exception {
+        // Given
+        HttpRequest request1 = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        HttpRequest request2 = HttpRequest.newBuilder().uri(new URI("http://localhost:80/index.html")).build();
+        connectionFactory.getConnection(request1);
+        connectionFactory.shutdown();
+
+        // When
+        assertThatThrownBy(() -> connectionFactory.getConnection(request2)).isInstanceOf(IOException.class);
+
+        // Then
+        assertThat(connectionFactory.awaitTermination(Duration.ofMillis(100))).isTrue();
+    }
+
+    @Test
+    public void withoutShutdownAwaitTerminationReturnsFalse() throws Exception {
+        assertThat(connectionFactory.awaitTermination(Duration.ofMillis(10))).isFalse();
+    }
+
+    @Test
+    public void afterShutdownAwaitTerminationWithoutConnectionsReturnsTrue() throws Exception {
+        // When
+        connectionFactory.shutdown();
+
+        // Then
+        assertThat(connectionFactory.awaitTermination(Duration.ofMillis(10))).isTrue();
+    }
 }
