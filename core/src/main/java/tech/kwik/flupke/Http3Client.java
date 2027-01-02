@@ -331,9 +331,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException {
-        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
-        http3Connection.connect();
-        lastUsedHttp3Connection = http3Connection;
+        Http3ClientConnection http3Connection = getHttp3ClientConnection(request);
         return http3Connection.send(request, responseBodyHandler);
     }
 
@@ -342,9 +340,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
         CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
         executor.execute(() -> {
             try {
-                Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
-                http3Connection.connect();
-                lastUsedHttp3Connection = http3Connection;
+                Http3ClientConnection http3Connection = getHttp3ClientConnection(request);
                 http3Connection.sendAsync(request, responseBodyHandler, response);
             }
             catch (Exception e) {
@@ -372,9 +368,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
      * @throws HttpError
      */
     public HttpStream sendConnect(HttpRequest request) throws IOException, HttpError {
-        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
-        http3Connection.connect();
-        lastUsedHttp3Connection = http3Connection;
+        Http3ClientConnection http3Connection = getHttp3ClientConnection(request);
         return http3Connection.sendConnect(request);
     }
 
@@ -391,9 +385,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
      * @throws InterruptedException
      */
     public HttpStream sendExtendedConnect(HttpRequest request, String protocol, String scheme) throws IOException, HttpError, InterruptedException {
-        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
-        http3Connection.connect();
-        lastUsedHttp3Connection = http3Connection;
+        Http3ClientConnection http3Connection = getHttp3ClientConnection(request);
         HttpResponse<HttpStream> connectResponse = http3Connection.sendExtendedConnectAndGetResponse(request, protocol, scheme, Duration.ofSeconds(10));
         if (connectResponse.statusCode() == 200) {
             return connectResponse.body();
@@ -423,5 +415,12 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
         else {
             return null;
         }
+    }
+
+    private Http3ClientConnection getHttp3ClientConnection(HttpRequest request) throws IOException {
+        Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
+        http3Connection.connect();
+        lastUsedHttp3Connection = http3Connection;
+        return http3Connection;
     }
 }
