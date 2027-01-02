@@ -25,6 +25,8 @@ import tech.kwik.flupke.server.HttpServerRequest;
 import tech.kwik.flupke.server.HttpServerResponse;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.http.HttpHeaders;
 import java.security.MessageDigest;
@@ -50,6 +52,7 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         handlers.put(new RequestKey("POST", "/md5", "md5 hash of request body"), this::postForMd5);
         handlers.put(new RequestKey("GET", "/bytes", "/bytes/{n}: return n bytes"), this::getBytes);
         handlers.put(new RequestKey("GET", "/delay", "/delay/{n}: delay response for n seconds"), this::delay);
+        handlers.put(new RequestKey("GET", "/slowbody", "/slowbody: a 30K response that is sent in 30 seconds"), this::slowBody);
     }
 
     @Override
@@ -223,6 +226,56 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         }
         catch (IOException e) {
             httpServerResponse.setStatus(500);
+        }
+    }
+
+    private void slowBody(HttpServerRequest httpServerRequest, HttpServerResponse httpServerResponse) {
+        int responseTime = 30;
+        int responseSize = 30 * 1024;
+        int blockSize = 100;
+        String fileName = "maxhavelaar.txt";
+
+        OutputStream writer = null;
+        InputStream content = null;
+        try {
+            content = getClass().getResourceAsStream(fileName);
+            if (content == null) {
+                httpServerResponse.setStatus(500);
+                return;
+            }
+            httpServerResponse.setStatus(200);
+            writer = httpServerResponse.getOutputStream();
+
+            int bytesSent = 0;
+            byte[] buffer = new byte[blockSize];
+            int interval = responseTime * 1000 / (responseSize / blockSize);
+            while (bytesSent < responseSize) {
+                int read = content.read(buffer);
+                if (read == -1) {
+                    content = getClass().getResourceAsStream(fileName);
+                    read = content.read(buffer);
+                }
+                writer.write(buffer, 0, read);
+                writer.flush();
+                bytesSent += read;
+                Thread.sleep(interval);
+            }
+        }
+        catch (IOException | InterruptedException e) {
+            try {
+                if (writer != null) {
+                    writer.close();
+                }
+            }
+            catch (IOException ex) {}
+        }
+        finally {
+            if (content != null) {
+                try {
+                    content.close();
+                }
+                catch (IOException e) {}
+            }
         }
     }
 
