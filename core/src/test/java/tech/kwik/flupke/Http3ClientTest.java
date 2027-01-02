@@ -34,6 +34,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -163,5 +166,48 @@ public class Http3ClientTest {
         httpClient.shutdownNow();
 
         assertThat(httpClient.isTerminated()).isTrue();
+    }
+
+    @Test
+    public void closeDoesNotShutdownExternallySuppliedExecutor() {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Http3Client httpClient = (Http3Client) Http3Client.newBuilder().executor(executor).build();
+
+        httpClient.close();
+
+        assertThat(httpClient.isTerminated()).isTrue();
+        assertThat(executor.isShutdown()).isFalse();
+        executor.shutdown();
+    }
+
+    @Test
+    public void shutdownNowDoesNotShutdownExternallySuppliedExecutor() {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Http3Client httpClient = (Http3Client) Http3Client.newBuilder().executor(executor).build();
+
+        httpClient.shutdownNow();
+
+        assertThat(executor.isShutdown()).isFalse();
+        executor.shutdown();
+    }
+
+    @Test
+    public void sendAsyncUsesExternallySuppliedExecutor() throws Exception {
+        AtomicInteger executeCount = new AtomicInteger();
+        HttpClient httpClient = Http3Client.newBuilder()
+                .executor(task -> {
+                    executeCount.incrementAndGet();
+                    task.run();
+                })
+                .build();
+        Http3ConnectionFactory http3ConnectionFactory = mock(Http3ConnectionFactory.class);
+        when(http3ConnectionFactory.getConnection(any(HttpRequest.class))).thenThrow(new IOException("no connection"));
+        FieldSetter.setField(httpClient, Http3Client.class.getDeclaredField("http3ConnectionFactory"), http3ConnectionFactory);
+
+        CompletableFuture<HttpResponse<String>> response = httpClient.sendAsync(
+                HttpRequest.newBuilder().uri(new URI("https://localhost:4433")).build(), HttpResponse.BodyHandlers.ofString());
+
+        assertThatThrownBy(() -> response.get()).isInstanceOf(ExecutionException.class);
+        assertThat(executeCount.get()).isEqualTo(1);
     }
 }

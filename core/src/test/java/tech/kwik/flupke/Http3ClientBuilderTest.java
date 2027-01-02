@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -87,4 +88,22 @@ public class Http3ClientBuilderTest {
         assertThat(client.receiveBufferSize()).isEmpty();
     }
 
+    @Test
+    public void testBuilderPassesExecutor() {
+        Executor executor = Runnable::run;
+        HttpClient client = new Http3ClientBuilder()
+                .executor(executor)
+                .build();
+
+        assertThat(client.executor()).containsSame(executor);
+    }
+
+    @Test
+    public void testExecutorNotSet() {
+        HttpClient client = new Http3ClientBuilder()
+                .build();
+
+        // "If no Executor was set in the client's builder, then the Optional is empty."
+        assertThat(client.executor()).isEmpty();
+    }
 }

@@ -59,7 +59,7 @@ public class Http3SingleConnectionFactory extends Http3ConnectionFactory {
     }
 
     private Http3ClientConnection createConnection() {
-        return new Http3ClientConnectionImpl(quicConnection, false, executorService);
+        return new Http3ClientConnectionImpl(quicConnection, false, executor);
     }
 
 }

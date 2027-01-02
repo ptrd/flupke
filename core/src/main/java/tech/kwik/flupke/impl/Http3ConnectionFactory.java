@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -43,15 +44,15 @@ public class Http3ConnectionFactory {
     private final boolean datagramEnabled;
     private final boolean reliableStreamResetEnabled;
     private final Map<UdpAddress, Http3ClientConnection> connections;
-    protected ExecutorService executorService;
+    protected Executor executor;
     private volatile boolean shuttingDown;
 
-    public Http3ConnectionFactory(Http3Client http3Client, boolean datagramEnabled, boolean reliableStreamResetEnabled, ExecutorService executorService) {
+    public Http3ConnectionFactory(Http3Client http3Client, boolean datagramEnabled, boolean reliableStreamResetEnabled, Executor executor) {
         this.http3Client = http3Client;
         this.datagramEnabled = datagramEnabled;
         this.reliableStreamResetEnabled = reliableStreamResetEnabled;
         connections = new ConcurrentHashMap<>();
-        this.executorService = Objects.requireNonNull(executorService);
+        this.executor = Objects.requireNonNull(executor);
     }
 
     public Http3ClientConnection getConnection(HttpRequest request) throws IOException {
@@ -81,7 +82,7 @@ public class Http3ConnectionFactory {
         try {
             Http3ClientConnection connection;
             if (managed) {
-                connection = connections.computeIfAbsent(address, addr -> createConnection(addr, executorService));
+                connection = connections.computeIfAbsent(address, addr -> createConnection(addr, executor));
                 // Shutdown might have started while the connection was being created, in which case shutdown may not
                 // have seen it. Because the flag is set before shutdown iterates over the connections, either shutdown
                 // sees the connection, or the flag is seen here (or both, which is harmless, as shutdown is idempotent).
@@ -102,7 +103,7 @@ public class Http3ConnectionFactory {
         }
     }
     
-    private Http3ClientConnection createConnection(UdpAddress address, ExecutorService executor) throws UncheckedIOException {
+    private Http3ClientConnection createConnection(UdpAddress address, Executor executor) throws UncheckedIOException {
         Http3ClientConnection http3Connection;
         try {
             Duration connectTimeout = http3Client.connectTimeout().orElse(DEFAULT_CONNECT_TIMEOUT);

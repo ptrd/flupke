@@ -69,7 +69,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     private boolean ownQuicConnection;
     private boolean initialized;
     private Consumer<HttpStream> bidirectionalStreamHandler;
-    private ExecutorService executorService;
+    private final Executor executor;
     private int maxReceivedHeaderSize = DEFAULT_MAX_RECEIVED_HEADER_SIZE;
     private long maxReceivedDataSize = MAX_RECEIVED_DATA_SIZE;
     private boolean shuttingDown;
@@ -86,14 +86,14 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
 
     public Http3ClientConnectionImpl(String host, int port, Duration connectTimeout, Http3ConnectionSettings connectionSettings,
                                      DatagramSocketFactory datagramSocketFactory, boolean datagramEnabled, boolean reliableStreamResetEnabled,
-                                     ExecutorService executorService, Logger logger) throws IOException {
-        this(createQuicConnection(host, port, connectTimeout, connectionSettings, datagramSocketFactory, datagramEnabled, reliableStreamResetEnabled, logger), datagramEnabled, executorService);
+                                     Executor executor, Logger logger) throws IOException {
+        this(createQuicConnection(host, port, connectTimeout, connectionSettings, datagramSocketFactory, datagramEnabled, reliableStreamResetEnabled, logger), datagramEnabled, executor);
         ownQuicConnection = true;
     }
 
-    public Http3ClientConnectionImpl(QuicConnection quicConnection, boolean datagramEnabled, ExecutorService executorService) {
+    public Http3ClientConnectionImpl(QuicConnection quicConnection, boolean datagramEnabled, Executor executor) {
         super(quicConnection, datagramEnabled);
-        this.executorService = Objects.requireNonNull(executorService);
+        this.executor = Objects.requireNonNull(executor);
         operationCountLock = new ReentrantLock();
         operationCountCondition = operationCountLock.newCondition();
 
@@ -554,7 +554,7 @@ public class Http3ClientConnectionImpl extends Http3ConnectionImpl implements Ht
     }
 
     private void doAsync(Runnable task) {
-        executorService.submit(task);
+        executor.execute(task);
     }
 
     private static QuicConnection.QuicVersion determinePreferredQuicVersion() {

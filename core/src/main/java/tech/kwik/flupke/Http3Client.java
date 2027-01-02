@@ -58,7 +58,10 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
     private final Logger logger;
     private final Http3ConnectionFactory http3ConnectionFactory;
     private volatile Http3ClientConnection lastUsedHttp3Connection;
-    private final ExecutorService executorService;
+    private final Executor executor;
+    // Only an executor that was created by this client is shut down by this client; an externally supplied one is not.
+    private final ExecutorService ownExecutorService;
+    private final boolean externalExecutor;
     private final boolean enableDatagram;
     private final boolean enableReliableStreamReset;
 
@@ -77,14 +80,16 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
      * @param trustManager  the trust manager for validating server certificates, or null for the default
      * @param keyManager  the key manager providing the client certificate, or null when no client certificate is used
      * @param logger  the logger to use, or null for no logging
+     * @param executor  the executor to use for asynchronous tasks, or null to let the client create (and manage) one
      */
     Http3Client(Duration connectTimeout, Long receiveBufferSize, boolean disableCertificateCheck, boolean enableDatagram,
                 boolean enableReliableStreamReset,
                 int maxAdditionalPeerInitiatedUnidirectionalStreams, int maxAdditionalPeerInitiatedBidirectionalStreams,
-                InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger) {
+                InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger,
+                Executor executor) {
         this(connectTimeout, receiveBufferSize, disableCertificateCheck, enableDatagram, enableReliableStreamReset,
                 maxAdditionalPeerInitiatedUnidirectionalStreams, maxAdditionalPeerInitiatedBidirectionalStreams,
-                inetAddress, trustManager, keyManager, logger, null);
+                inetAddress, trustManager, keyManager, logger, executor, null);
     }
 
     /**
@@ -108,6 +113,34 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
                           int maxAdditionalPeerInitiatedUnidirectionalStreams, int maxAdditionalPeerInitiatedBidirectionalStreams,
                           InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger,
                           Http3ConnectionFactory http3ConnectionFactory) {
+        this(connectTimeout, receiveBufferSize, disableCertificateCheck, enableDatagram, enableReliableStreamReset,
+                maxAdditionalPeerInitiatedUnidirectionalStreams, maxAdditionalPeerInitiatedBidirectionalStreams,
+                inetAddress, trustManager, keyManager, logger, null, http3ConnectionFactory);
+    }
+
+    /**
+     * Constructor for subclasses that want to use a custom connection factory and / or a custom executor.
+     * @param connectTimeout  the timeout for setting up a QUIC connection, or null for the default
+     * @param receiveBufferSize  the receive buffer size used for (bidirectional) request streams, or null for the default
+     * @param disableCertificateCheck  whether to skip validation of the server certificate (insecure, for testing only)
+     * @param enableDatagram  whether to enable the HTTP/3 datagram extension (RFC 9297)
+     * @param enableReliableStreamReset  whether to enable the QUIC reliable stream reset extension
+     * @param maxAdditionalPeerInitiatedUnidirectionalStreams  the number of server-initiated unidirectional streams
+     *                                                         allowed in addition to the ones HTTP/3 itself requires
+     * @param maxAdditionalPeerInitiatedBidirectionalStreams  the number of server-initiated bidirectional streams allowed
+     * @param inetAddress  the local address to bind to, or null for the wildcard address
+     * @param trustManager  the trust manager for validating server certificates, or null for the default
+     * @param keyManager  the key manager providing the client certificate, or null when no client certificate is used
+     * @param logger  the logger to use, or null for no logging
+     * @param executor  the executor to use for asynchronous tasks, or null to let the client create one; an executor
+     *                  that is passed in is not shut down by this client
+     * @param http3ConnectionFactory  the connection factory to use, or null for the default one
+     */
+    protected Http3Client(Duration connectTimeout, Long receiveBufferSize, boolean disableCertificateCheck, boolean enableDatagram,
+                          boolean enableReliableStreamReset,
+                          int maxAdditionalPeerInitiatedUnidirectionalStreams, int maxAdditionalPeerInitiatedBidirectionalStreams,
+                          InetAddress inetAddress, X509TrustManager trustManager, X509ExtendedKeyManager keyManager, Logger logger,
+                          Executor executor, Http3ConnectionFactory http3ConnectionFactory) {
         this.connectTimeout = connectTimeout;
         this.receiveBufferSize = receiveBufferSize;
         this.disableCertificateCheck = disableCertificateCheck;
@@ -119,9 +152,18 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
         this.keyManager = keyManager;
         this.logger = logger;
 
-        executorService = Executors.newCachedThreadPool(new DaemonThreadFactory("http3"));
+        if (executor != null) {
+            this.executor = executor;
+            this.ownExecutorService = null;
+            this.externalExecutor = true;
+        }
+        else {
+            this.ownExecutorService = Executors.newCachedThreadPool(new DaemonThreadFactory("http3"));
+            this.executor = ownExecutorService;
+            this.externalExecutor = false;
+        }
         this.http3ConnectionFactory = http3ConnectionFactory != null? http3ConnectionFactory:
-                new Http3ConnectionFactory(this, enableDatagram, enableReliableStreamReset, executorService);
+                new Http3ConnectionFactory(this, enableDatagram, enableReliableStreamReset, this.executor);
         this.datagramSocketFactory = new InterfaceBoundDatagramSocketFactory(inetAddress);
     }
 
@@ -179,7 +221,8 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     @Override
     public Optional<Executor> executor() {
-        return Optional.empty();
+        // Like the standard HttpClient: if no executor was set in the client's builder, the Optional is empty.
+        return externalExecutor? Optional.of(executor): Optional.empty();
     }
 
     @Deprecated
@@ -233,7 +276,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
     @SuppressWarnings("Since15")
     public void shutdownNow() {
         http3ConnectionFactory.shutdownNow();
-        executorService.shutdown();
+        shutdownOwnExecutor();
     }
 
     @SuppressWarnings("Since15")
@@ -261,7 +304,13 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
                 Thread.currentThread().interrupt();
             }
         }
-        executorService.shutdown();
+        shutdownOwnExecutor();
+    }
+
+    private void shutdownOwnExecutor() {
+        if (!externalExecutor) {
+            ownExecutorService.shutdown();
+        }
     }
 
     public boolean enableDatagram() {
@@ -291,7 +340,7 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
     @Override
     public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) {
         CompletableFuture<HttpResponse<T>> response = new CompletableFuture<>();
-        executorService.submit(() -> {
+        executor.execute(() -> {
             try {
                 Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
                 http3Connection.connect();

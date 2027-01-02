@@ -30,6 +30,7 @@ import java.net.InetAddress;
 import java.net.ProxySelector;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 
 /**
@@ -56,6 +57,7 @@ public class Http3ClientBuilder implements HttpClient.Builder {
     private InetAddress address;
     private X509TrustManager trustManager;
     private X509ExtendedKeyManager keyManager;
+    private Executor executor;
 
     public Http3ClientBuilder receiveBufferSize(long bufferSize) {
         receiveBufferSize = bufferSize;
@@ -104,8 +106,17 @@ public class Http3ClientBuilder implements HttpClient.Builder {
         return this;
     }
 
+    /**
+     * Sets the executor to be used for asynchronous and dependent tasks.
+     * If this method is not invoked prior to building, the client creates a default executor, which is shut down
+     * when the client is closed (or shut down). An executor set by this method is not shut down by the client: its
+     * lifecycle is the responsibility of the caller.
+     * @param executor the executor
+     * @return this builder
+     */
     @Override
     public Http3ClientBuilder executor(Executor executor) {
+        this.executor = Objects.requireNonNull(executor);
         return this;
     }
 
@@ -193,6 +204,6 @@ public class Http3ClientBuilder implements HttpClient.Builder {
 
     @Override
     public HttpClient build() {
-        return new Http3Client(connectTimeout, receiveBufferSize, disableCertificateCheck, datagramEnabled, reliableStreamResetEnabled, additionalUnidirectionalStreams, additionalBidirectionalStreams, address, trustManager, keyManager, logger);
+        return new Http3Client(connectTimeout, receiveBufferSize, disableCertificateCheck, datagramEnabled, reliableStreamResetEnabled, additionalUnidirectionalStreams, additionalBidirectionalStreams, address, trustManager, keyManager, logger, executor);
     }
 }
