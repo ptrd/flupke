@@ -1,5 +1,5 @@
 /*
- * Copyright © 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026 Peter Doornbosch
+ * Copyright © 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027 Peter Doornbosch
  *
  * This file is part of Flupke, a HTTP3 Java client and server library.
  *
@@ -84,6 +84,7 @@ public class Sample {
         // ... with other options as needed
         HttpClient client = ((Http3ClientBuilder) Http3Client.newBuilder())
                 .logger(stdoutLogger)
+                .disableCertificateCheck()
                 .trustManager(trustManager)
                 .keyManager(keyManager)
                 .connectTimeout(Duration.ofSeconds(4))

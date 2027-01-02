@@ -1,5 +1,5 @@
 /*
- * Copyright © 2025, 2026 Peter Doornbosch
+ * Copyright © 2025, 2026, 2027 Peter Doornbosch
  *
  * This file is part of Flupke, a HTTP3 Java client and server library.
  *
