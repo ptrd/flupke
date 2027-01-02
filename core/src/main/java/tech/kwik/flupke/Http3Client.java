@@ -419,7 +419,19 @@ public class Http3Client extends HttpClient implements Http3ConnectionSettings, 
 
     private Http3ClientConnection getHttp3ClientConnection(HttpRequest request) throws IOException {
         Http3ClientConnection http3Connection = http3ConnectionFactory.getConnection(request);
-        http3Connection.connect();
+        try {
+            http3Connection.connect();
+        }
+        catch (IllegalStateException illegalState) {
+            if (illegalState.getMessage() != null && illegalState.getMessage().toLowerCase().contains("cannot connect")) {
+                http3ConnectionFactory.discard(http3Connection);
+                http3Connection = http3ConnectionFactory.getConnection(request);
+                http3Connection.connect();
+            }
+            else {
+                throw illegalState;
+            }
+        }
         lastUsedHttp3Connection = http3Connection;
         return http3Connection;
     }

@@ -953,6 +953,23 @@ public class Http3ClientConnectionImplTest {
     }
     //endregion
 
+    //region connect
+    @Test
+    void connectingWhenQuicConnectionIsClosedShouldThrowIllegalStateExceptionSayingCannotConnect() throws Exception {
+        // Given
+        Http3ClientConnectionImpl http3Connection = new Http3ClientConnectionImpl("localhost", 4433);
+        QuicClientConnection quicConnection = (QuicClientConnection) new FieldReader(http3Connection, Http3ConnectionImpl.class, "quicConnection").read();
+        quicConnection.close();
+
+        // When
+        assertThatThrownBy(() -> http3Connection.connect())
+                // Then
+                // Http3Client relies on this (Kwik) exception and message to recognize a connection that cannot be used anymore
+                .isInstanceOf(IllegalStateException.class)
+                .satisfies(e -> assertThat(e.getMessage().toLowerCase()).contains("cannot connect"));
+    }
+    //endregion
+
     //region shutdown and termination
     @Test
     void sendAfterShutdownShouldThrowIOException() throws Exception {

@@ -41,20 +41,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 
 public class Http3ClientTest {
 
+    //region client configuration
     @Test
     public void followRedirectsIsNever() {
         HttpClient httpClient = Http3Client.newHttpClient();
 
         assertThat(httpClient.followRedirects()).isEqualTo(HttpClient.Redirect.NEVER);
     }
+    //endregion
 
+    //region connection timeout
     @Test
     public void testSendTimesOutIfNoConnection() throws Exception {
 
@@ -96,7 +97,9 @@ public class Http3ClientTest {
         Instant finished = Instant.now();
         assertThat(Duration.between(start, finished).toSeconds()).isGreaterThanOrEqualTo(5);
     }
+    //endregion
 
+    //region sendAsync error handling
     @Test
     public void sendAsyncShouldThrowWhenGettingFutureResultIfSendFails() throws Exception {
         Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
@@ -134,15 +137,9 @@ public class Http3ClientTest {
                 .hasCauseInstanceOf(RuntimeException.class)
                 .hasMessageContaining("something went wrong during request/response");
     }
+    //endregion
 
-    private Http3ClientConnectionImpl createMockHttp3Connection(Http3Client httpClient) throws Exception {
-        Http3ConnectionFactory http3ConnectionFactory = mock(Http3ConnectionFactory.class);
-        Http3ClientConnectionImpl http3Connection = mock(Http3ClientConnectionImpl.class);
-        when(http3ConnectionFactory.getConnection(any(HttpRequest.class))).thenReturn(http3Connection);
-        FieldSetter.setField(httpClient, Http3Client.class.getDeclaredField("http3ConnectionFactory"), http3ConnectionFactory);
-        return http3Connection;
-    }
-
+    //region shutdown and termination
     @Test
     public void newClientIsNotTerminated() {
         Http3Client httpClient = (Http3Client) Http3Client.newHttpClient();
@@ -167,7 +164,9 @@ public class Http3ClientTest {
 
         assertThat(httpClient.isTerminated()).isTrue();
     }
+    //endregion
 
+    //region executor
     @Test
     public void closeDoesNotShutdownExternallySuppliedExecutor() {
         ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -210,4 +209,126 @@ public class Http3ClientTest {
         assertThatThrownBy(() -> response.get()).isInstanceOf(ExecutionException.class);
         assertThat(executeCount.get()).isEqualTo(1);
     }
+    //endregion
+
+    //region cached connection that cannot be connected
+    @Test
+    public void sendShouldUseNewConnectionWhenCachedConnectionCannotBeConnected() throws Exception {
+        // Given
+        Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
+        Http3ConnectionFactory connectionFactory = mockConnectionFactory(httpClient);
+        Http3ClientConnection closedConnection = mockConnectionThatCannotBeConnected();
+        Http3ClientConnection newConnection = mock(Http3ClientConnection.class);
+        when(connectionFactory.getConnection(any(HttpRequest.class))).thenReturn(closedConnection, newConnection);
+
+        // When
+        httpClient.send(dummyRequest(), HttpResponse.BodyHandlers.ofString());
+
+        // Then
+        verify(connectionFactory).discard(closedConnection);
+        verify(newConnection).connect();
+        verify(newConnection).send(any(HttpRequest.class), any());
+        verify(closedConnection, never()).send(any(HttpRequest.class), any());
+    }
+
+    @Test
+    public void otherIllegalStateExceptionWhenConnectingShouldBePropagatedWithoutDiscardingConnection() throws Exception {
+        // Given
+        Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
+        Http3ConnectionFactory connectionFactory = mockConnectionFactory(httpClient);
+        Http3ClientConnection connection = mock(Http3ClientConnection.class);
+        doThrow(new IllegalStateException("Cannot send early data without session ticket")).when(connection).connect();
+        when(connectionFactory.getConnection(any(HttpRequest.class))).thenReturn(connection);
+
+        // When
+        assertThatThrownBy(() -> httpClient.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                // Then
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Cannot send early data without session ticket");
+        verify(connectionFactory, never()).discard(any());
+        verify(connectionFactory, times(1)).getConnection(any(HttpRequest.class));
+    }
+
+    @Test
+    public void illegalStateExceptionWithoutMessageWhenConnectingShouldBePropagatedWithoutDiscardingConnection() throws Exception {
+        // Given
+        Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
+        Http3ConnectionFactory connectionFactory = mockConnectionFactory(httpClient);
+        Http3ClientConnection connection = mock(Http3ClientConnection.class);
+        doThrow(new IllegalStateException()).when(connection).connect();
+        when(connectionFactory.getConnection(any(HttpRequest.class))).thenReturn(connection);
+
+        // When
+        assertThatThrownBy(() -> httpClient.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                // Then
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(null);
+        verify(connectionFactory, never()).discard(any());
+        verify(connectionFactory, times(1)).getConnection(any(HttpRequest.class));
+    }
+
+    @Test
+    public void whenNewConnectionCannotBeConnectedEitherExceptionShouldBePropagatedWithoutFurtherRetries() throws Exception {
+        // Given
+        Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
+        Http3ConnectionFactory connectionFactory = mockConnectionFactory(httpClient);
+        Http3ClientConnection closedConnection = mockConnectionThatCannotBeConnected();
+        Http3ClientConnection newConnection = mockConnectionThatCannotBeConnected();
+        when(connectionFactory.getConnection(any(HttpRequest.class))).thenReturn(closedConnection, newConnection);
+
+        // When
+        assertThatThrownBy(() -> httpClient.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                // Then
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Cannot connect");
+        verify(connectionFactory, times(2)).getConnection(any(HttpRequest.class));
+        verify(connectionFactory).discard(closedConnection);
+        verify(connectionFactory, never()).discard(newConnection);
+    }
+
+    @Test
+    public void whenNoNewConnectionCanBeObtainedAfterDiscardingIOExceptionShouldBePropagated() throws Exception {
+        // Given
+        Http3Client httpClient = (Http3Client) new Http3ClientBuilder().build();
+        Http3ConnectionFactory connectionFactory = mockConnectionFactory(httpClient);
+        Http3ClientConnection closedConnection = mockConnectionThatCannotBeConnected();
+        when(connectionFactory.getConnection(any(HttpRequest.class)))
+                .thenReturn(closedConnection)
+                .thenThrow(new IOException("closed"));
+
+        // When
+        assertThatThrownBy(() -> httpClient.send(dummyRequest(), HttpResponse.BodyHandlers.ofString()))
+                // Then
+                .isInstanceOf(IOException.class)
+                .hasMessage("closed");
+        verify(connectionFactory).discard(closedConnection);
+    }
+    //endregion
+
+    //region helpers
+    private Http3ClientConnectionImpl createMockHttp3Connection(Http3Client httpClient) throws Exception {
+        Http3ConnectionFactory http3ConnectionFactory = mock(Http3ConnectionFactory.class);
+        Http3ClientConnectionImpl http3Connection = mock(Http3ClientConnectionImpl.class);
+        when(http3ConnectionFactory.getConnection(any(HttpRequest.class))).thenReturn(http3Connection);
+        FieldSetter.setField(httpClient, Http3Client.class.getDeclaredField("http3ConnectionFactory"), http3ConnectionFactory);
+        return http3Connection;
+    }
+
+    private Http3ConnectionFactory mockConnectionFactory(Http3Client httpClient) throws Exception {
+        Http3ConnectionFactory http3ConnectionFactory = mock(Http3ConnectionFactory.class);
+        FieldSetter.setField(httpClient, Http3Client.class.getDeclaredField("http3ConnectionFactory"), http3ConnectionFactory);
+        return http3ConnectionFactory;
+    }
+
+    private Http3ClientConnection mockConnectionThatCannotBeConnected() throws IOException {
+        Http3ClientConnection connection = mock(Http3ClientConnection.class);
+        // Same message as Kwik's QuicClientConnectionImpl uses when connect is called on a connection that is not new.
+        doThrow(new IllegalStateException("Cannot connect a connection that is in state Closed")).when(connection).connect();
+        return connection;
+    }
+
+    private HttpRequest dummyRequest() throws Exception {
+        return HttpRequest.newBuilder().uri(new URI("https://localhost:4433")).build();
+    }
+    //endregion
 }

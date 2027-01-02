@@ -246,4 +246,79 @@ public class Http3ConnectionFactoryTest {
         // Then
         assertThat(unmanagedConnection.isTerminated()).isFalse();
     }
+
+    @Test
+    public void afterDiscardingConnectionNewConnectionIsCreatedForSameAddress() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection discardedConnection = connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.discard(discardedConnection);
+
+        // Then
+        Http3ClientConnection newConnection = connectionFactory.getConnection(request);
+        assertThat(newConnection).isNotSameAs(discardedConnection);
+        assertThat(connectionFactory.getConnection(request)).isSameAs(newConnection);
+    }
+
+    @Test
+    public void discardedConnectionIsShutDown() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection connection = connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.discard(connection);
+
+        // Then
+        assertThat(connection.isTerminated()).isTrue();
+    }
+
+    @Test
+    public void discardingConnectionDoesNotAffectConnectionsToOtherAddresses() throws Exception {
+        // Given
+        HttpRequest request1 = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        HttpRequest request2 = HttpRequest.newBuilder().uri(new URI("http://localhost:80/index.html")).build();
+        Http3ClientConnection connection1 = connectionFactory.getConnection(request1);
+        Http3ClientConnection connection2 = connectionFactory.getConnection(request2);
+
+        // When
+        connectionFactory.discard(connection1);
+
+        // Then
+        assertThat(connectionFactory.getConnection(request2)).isSameAs(connection2);
+        assertThat(connection2.isTerminated()).isFalse();
+    }
+
+    @Test
+    public void discardingUnmanagedConnectionDoesNotRemoveManagedConnectionForSameAddress() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection managedConnection = connectionFactory.getConnection(request, true);
+        Http3ClientConnection unmanagedConnection = connectionFactory.getConnection(request, false);
+
+        // When
+        connectionFactory.discard(unmanagedConnection);
+
+        // Then
+        assertThat(connectionFactory.getConnection(request)).isSameAs(managedConnection);
+        assertThat(managedConnection.isTerminated()).isFalse();
+    }
+
+    @Test
+    public void discardingConnectionAgainDoesNotRemoveConnectionThatReplacedIt() throws Exception {
+        // Given
+        HttpRequest request = HttpRequest.newBuilder().uri(new URI("http://localhost:433/index.html")).build();
+        Http3ClientConnection discardedConnection = connectionFactory.getConnection(request);
+        connectionFactory.discard(discardedConnection);
+        Http3ClientConnection newConnection = connectionFactory.getConnection(request);
+
+        // When
+        connectionFactory.discard(discardedConnection);
+
+        // Then
+        assertThat(connectionFactory.getConnection(request)).isSameAs(newConnection);
+        assertThat(newConnection.isTerminated()).isFalse();
+    }
 }

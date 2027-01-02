@@ -119,6 +119,13 @@ public class Http3ConnectionFactory {
         return http3Connection;
     }
 
+    public void discard(Http3ClientConnection http3Connection) {
+        http3Connection.shutdownNow();
+        // Removes the entry only if it still maps to the given connection (atomically), so a connection that replaced
+        // the discarded one in the meantime is never removed.
+        connections.values().remove(http3Connection);
+    }
+
     /**
      * Shuts down all connections created by this factory; after this method is called, no new connections can be
      * obtained from this factory.
