@@ -47,6 +47,8 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
 
     public HttpBinRequestHandler() {
         handlers.put(new RequestKey("GET", "/", "index"), this::indexRequest);
+        handlers.put(new RequestKey("GET", "/hello", "hello"), this::helloRequest);
+        handlers.put(new RequestKey("GET", "/hi", "hello"), this::helloRequest);
         handlers.put(new RequestKey("GET", "/headers", "headers as json "), this::getHeadersRequest);
         handlers.put(new RequestKey("POST", "/response-headers", "headers specified by json body"), this::postHeadersRequest);
         handlers.put(new RequestKey("POST", "/md5", "md5 hash of request body"), this::postForMd5);
@@ -105,6 +107,18 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
             });
             writer.write("</table></body></html>");
             writer.flush();
+        }
+        catch (IOException e) {
+            // Nothing we can do here, status is already set, can't be changed anymore
+        }
+    }
+
+    private void helloRequest(HttpServerRequest httpServerRequest, HttpServerResponse httpServerResponse) {
+        try {
+            httpServerResponse.setStatus(200);
+            OutputStreamWriter writer = new OutputStreamWriter(httpServerResponse.getOutputStream());
+            writer.write("Hello");
+            writer.close();
         }
         catch (IOException e) {
             // Nothing we can do here, status is already set, can't be changed anymore
