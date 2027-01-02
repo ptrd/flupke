@@ -51,7 +51,7 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         handlers.put(new RequestKey("POST", "/response-headers", "headers specified by json body"), this::postHeadersRequest);
         handlers.put(new RequestKey("POST", "/md5", "md5 hash of request body"), this::postForMd5);
         handlers.put(new RequestKey("GET", "/bytes", "/bytes/{n}: return n bytes"), this::getBytes);
-        handlers.put(new RequestKey("GET", "/delay", "/delay/{n}: delay response for n seconds"), this::delay);
+        handlers.put(new RequestKey("GET", "/delay", "/delay/{n}: delay response for n seconds"), this::delayedRequest);
         handlers.put(new RequestKey("GET", "/slowbody", "/slowbody: a 30K response that is sent in 30 seconds"), this::slowBody);
     }
 
@@ -207,7 +207,7 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
         }
     }
 
-    private void delay(HttpServerRequest httpServerRequest, HttpServerResponse httpServerResponse) {
+    private void delayedRequest(HttpServerRequest httpServerRequest, HttpServerResponse httpServerResponse) {
         String path = httpServerRequest.path();
         Matcher m = Pattern.compile("/delay/(\\d+)").matcher(path);
         int secondsDelay = 10;
@@ -219,7 +219,7 @@ public class HttpBinRequestHandler implements HttpRequestHandler {
             Thread.sleep(secondsDelay * 1000);
             httpServerResponse.setStatus(200);
             OutputStreamWriter writer = new OutputStreamWriter(httpServerResponse.getOutputStream());
-            writer.write("OK\nResponse delayed for " + secondsDelay + " seconds.");
+            writer.write("OK\nThis response was delayed by " + secondsDelay + " seconds.");
             writer.flush();
         }
         catch (InterruptedException e) {
